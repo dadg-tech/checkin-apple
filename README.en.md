@@ -74,6 +74,7 @@ scripts/package.sh preview                      # preview | developer-id | store
 <p align="center">
   <a href="https://drivein.dadg.ru/">Website</a> ·
   <a href="https://drivein.dadg.ru/docs">Docs</a> ·
+  <a href="https://github.com/dadg-tech/checkin">Web &amp; Self-host</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="SECURITY.md">Security</a> ·
   <a href="CODE_OF_CONDUCT.md">Code of Conduct</a> ·
