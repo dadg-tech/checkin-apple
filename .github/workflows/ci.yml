@@ -23,7 +23,8 @@ jobs:
 
   build:
     name: Build ${{ matrix.name }}
-    runs-on: ${{ vars.CHECKIN_CLOUD_CI == 'blacksmith' && 'blacksmith-6vcpu-macos-26' || 'macos-26' }}
+    # Swift 6.3.3 in Xcode 26.6 crashes while compiling MaintenanceView.swift.
+    runs-on: xcode-27
     timeout-minutes: 30
     strategy:
       fail-fast: false
