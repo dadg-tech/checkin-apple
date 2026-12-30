@@ -20,3 +20,35 @@ jobs:
         env:
           CHECKIN_CORE_ONLY: '1'
         run: swift test
+
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ vars.CHECKIN_CLOUD_CI == 'blacksmith' && 'blacksmith-6vcpu-macos-26' || 'macos-26' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The preview build omits CLOUD_ENABLED, so the full macOS app needs its own build.
+          - name: macOS preview
+            command: ./build-local.sh
+          - name: macOS app and widget
+            command: >-
+              xcodegen generate &&
+              xcodebuild -quiet -project CheckIn.xcodeproj -scheme CheckInMac
+              -destination 'generic/platform=macOS' -derivedDataPath .build/ci-macos
+              ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+          - name: iOS app, widget and watch
+            command: >-
+              xcodegen generate &&
+              xcodebuild -quiet -project CheckIn.xcodeproj -scheme CheckInMobile
+              -destination 'generic/platform=iOS Simulator' -derivedDataPath .build/ci-ios
+              ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install XcodeGen
+        run: command -v xcodegen || brew install xcodegen
+      - name: Build
+        run: ${{ matrix.command }}
