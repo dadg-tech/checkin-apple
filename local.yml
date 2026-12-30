@@ -1,2 +1,5 @@
 include: [client.yml]
 name: CheckInLocal
+settings:
+  base:
+    SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PRO_ENABLED"

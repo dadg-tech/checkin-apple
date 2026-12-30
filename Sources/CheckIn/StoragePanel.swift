@@ -45,6 +45,9 @@ struct StoragePanel: View {
     @State private var importing = false
     @State private var restoreKey = ""
     @State private var status = ""
+    #if PRO_ENABLED
+    @State private var showPro = false
+    #endif
     private func description(_ payload: Data?) -> String {
         guard let payload else { return "Deleted" }
         if let car = try? JSONDecoder().decode(Car.self, from: payload) { return "\(car.name) · \(car.initialKM) km" }
@@ -86,6 +89,11 @@ struct StoragePanel: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 DADGAccountSection()
+                #if PRO_ENABLED
+                Section("Check-in Pro") {
+                    Button("Войти / импортировать из Check-in", systemImage: "person.crop.circle.badge.checkmark") { showPro = true }
+                }
+                #endif
                 Section("Storage") {
                     Label(garage.cloud ? "Private iCloud sync enabled" : "On this device", systemImage: garage.cloud ? "icloud" : "internaldrive")
                     if let message = garage.syncIssue { Text(message).foregroundStyle(.orange) }
@@ -243,6 +251,9 @@ struct StoragePanel: View {
                     dismiss()
                 } catch { status = error.localizedDescription }
             }
+            #if PRO_ENABLED
+            .sheet(isPresented: $showPro) { ProView(car: nil) }
+            #endif
         }
         #if os(macOS)
         .frame(width: 520, height: 510)

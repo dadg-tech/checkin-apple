@@ -11,9 +11,11 @@ struct ProView: View {
         try garage.replaceBindings(nil)
     }
 
-    let car: Car
+    let car: Car?
     @Environment(Garage.self) private var garage
     @Environment(\.dismiss) private var dismiss
+
+    init(car: Car? = nil) { self.car = car }
 
     @AppStorage(Defaults.Keys.proCustomServerOrigin.name) private var customServerText = ""
     @State private var login: ProLogin?
@@ -40,6 +42,7 @@ struct ProView: View {
     @State private var busy = false
     @State private var restoreFailed = false
     @State private var message = ""
+    @State private var addingLocalCar = false
 
     private struct Preview {
         let scope: ProScope
@@ -68,19 +71,23 @@ struct ProView: View {
                     }
                 } else if let user {
                     accountSection(user)
-                    if !cars.isEmpty { syncSection }
-                    if access?.pro == true, access?.writable == true, !cars.contains(where: { $0.owner && $0.name == car.name }) {
-                        Section {
-                            Button("Создать на сервере «\(car.name)»") { pending = .addCar }
-                            Text("Передаётся только название машины. После создания выберите записи для синхронизации.")
-                                .font(.footnote).foregroundStyle(.secondary)
+                    if let car {
+                        if !cars.isEmpty { syncSection(for: car) }
+                        if access?.pro == true, access?.writable == true, !cars.contains(where: { $0.owner && $0.name == car.name }) {
+                            Section {
+                                Button("Создать на сервере «\(car.name)»") { pending = .addCar }
+                                Text("Передаётся только название машины. После создания выберите записи для синхронизации.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
+                        if access?.pro != true, !cars.contains(where: { !$0.owner }) {
+                            Section { Text("Синхронизация доступна участникам Pro и семейным редакторам.") }
+                        }
+                        familySection
+                        sharingAndCalendarSection
+                    } else {
+                        serverGarageSection
                     }
-                    if access?.pro != true, !cars.contains(where: { !$0.owner }) {
-                        Section { Text("Синхронизация доступна участникам Pro и семейным редакторам.") }
-                    }
-                    familySection
-                    sharingAndCalendarSection
                 } else {
                     Section("Сервер Check-in") {
                         Text("По умолчанию используется drivein.dadg.ru. Вы также можете указать адрес своего self-hosted сервера Check-in.")
@@ -117,8 +124,13 @@ struct ProView: View {
                 Button("Отмена", role: .cancel) {}
             } message: { action in
                 if case .sync = action {
-                    Text("Записи будут переданы между «\(car.name)» и «\(remoteCar?.name ?? "")» на сервере Check-in.")
+                    Text("Записи будут переданы между «\(car?.name ?? "")» и «\(remoteCar?.name ?? "")» на сервере Check-in.")
                 }
+            }
+            .sheet(isPresented: $addingLocalCar, onDismiss: {
+                if garage.car != nil { dismiss() }
+            }) {
+                CarEditor(original: nil)
             }
             .sheet(isPresented: Binding(get: { login != nil }, set: { if !$0 { login = nil } })) {
                 if let login {
@@ -175,7 +187,7 @@ struct ProView: View {
         }
     }
 
-    @ViewBuilder private var syncSection: some View {
+    @ViewBuilder private func syncSection(for car: Car) -> some View {
         Section("Синхронизация «\(car.name)»") {
             Picker("Автомобиль на сервере", selection: $chosen) {
                 Text("Выберите автомобиль").tag(Int64?.none)
@@ -227,6 +239,42 @@ struct ProView: View {
                     .disabled(preview.plan.downloads.isEmpty && preview.plan.updates.isEmpty &&
                               preview.plan.deletions.isEmpty && preview.plan.attachmentUploads.isEmpty &&
                               preview.plan.uploads.allSatisfy { skippedUploads.contains($0.id) })
+            }
+        }
+    }
+
+    @ViewBuilder private var serverGarageSection: some View {
+        Section("Гараж на сервере Check-in") {
+            if cars.isEmpty {
+                Text("На сервере пока нет автомобилей.")
+                Button("Добавить локальный автомобиль") { addingLocalCar = true }
+            } else {
+                ForEach(cars) { item in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(item.owner ? item.name : "\(item.name) · \(item.ownerDisplayName ?? "Семейный доступ")")
+                            if isBoundToOtherAccount(item) {
+                                Text("Привязан к другому аккаунту").font(.caption).foregroundStyle(.secondary)
+                            } else if let local = boundLocalCar(for: item) {
+                                Text("Уже в гараже: \(local.name)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if !hasImportAccess(item) && !isBoundToOtherAccount(item) {
+                                Text("Для импорта своего автомобиля требуется Pro.").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button("Импортировать в гараж") {
+                            run { try await importCar(item) }
+                        }
+                        .disabled(!canImport(item))
+                    }
+                }
+                if cars.count > 1 {
+                    Button("Импортировать все") {
+                        run { try await importAllCars() }
+                    }
+                    .disabled(eligibleCars.isEmpty)
+                }
             }
         }
     }
@@ -434,7 +482,9 @@ struct ProView: View {
         }
         let available = try await api.cars().filter(\.active)
         try Task.checkCancellation()
-        let bound = garage.data.proJournals?.first(where: { $0.scope.localCar == car.id })?.scope
+        let bound = car.flatMap { local in
+            garage.data.proJournals?.first(where: { $0.scope.localCar == local.id })?.scope
+        }
         guard offlineReady else { throw GarageError("Локальный гараж недоступен.") }
         self.api = api
         user = session.user
@@ -449,8 +499,173 @@ struct ProView: View {
         preview = nil; family = nil; issued = nil
     }
 
-    private func scope(_ car: ProAPI.RemoteCar, account: Int64, origin: URL) -> ProScope {
-        .init(localCar: self.car.id, account: account, remoteCar: car.id, origin: origin.absoluteString)
+    private func scope(_ car: ProAPI.RemoteCar, account: Int64, origin: URL, localCar: UUID) -> ProScope {
+        .init(localCar: localCar, account: account, remoteCar: car.id, origin: origin.absoluteString)
+    }
+
+    private var boundOrigin: String {
+        (api?.serverOrigin ?? activeOrigin).absoluteString
+    }
+
+    private func boundScope(for item: ProAPI.RemoteCar) -> ProScope? {
+        let origin = boundOrigin
+        return garage.data.proJournals?.first(where: {
+            $0.scope.remoteCar == item.id && $0.scope.effectiveOrigin == origin
+        })?.scope
+    }
+
+    private func boundLocalCar(for item: ProAPI.RemoteCar) -> Car? {
+        guard let user, let scope = boundScope(for: item), scope.account == user.id else { return nil }
+        return garage.data.cars.first { $0.id == scope.localCar }
+    }
+
+    private func isBoundToOtherAccount(_ item: ProAPI.RemoteCar) -> Bool {
+        guard let user, let scope = boundScope(for: item) else { return false }
+        return scope.account != user.id
+    }
+
+    private func hasImportAccess(_ item: ProAPI.RemoteCar, entitlement: ProAPI.Access? = nil) -> Bool {
+        let pro = entitlement?.pro ?? (access?.pro == true)
+        return pro || !item.owner
+    }
+
+    private func canImport(_ item: ProAPI.RemoteCar, entitlement: ProAPI.Access? = nil) -> Bool {
+        hasImportAccess(item, entitlement: entitlement) && !isBoundToOtherAccount(item)
+    }
+
+    private var eligibleCars: [ProAPI.RemoteCar] {
+        cars.filter { canImport($0) }
+    }
+
+    private struct ImportResult {
+        let localCar: UUID
+        let name: String
+        let imported: Int
+        let updated: Int
+        let notices: [String]
+    }
+
+    private func noticeSummary(_ notices: [String]) -> String {
+        let shown = notices.prefix(5)
+        let rest = notices.count - shown.count
+        return shown.joined(separator: "; ") + (rest > 0 ? "; и ещё \(rest)" : "")
+    }
+
+    private func importCar(_ item: ProAPI.RemoteCar) async throws {
+        guard offlineReady, let api else { return }
+        let (actor, entitlement) = try await verify(api)
+        guard hasImportAccess(item, entitlement: entitlement) else {
+            throw GarageError("Для импорта своего автомобиля требуется Pro.")
+        }
+        guard !isBoundToOtherAccount(item) else {
+            throw GarageError("Автомобиль привязан к другому аккаунту.")
+        }
+        let result = try await importRemote(item, api: api, actor: actor.id, entitlement: entitlement)
+        garage.selection = result.localCar
+        var text = "«\(result.name)»: импортировано записей — \(result.imported), обновлено — \(result.updated)."
+        if !result.notices.isEmpty {
+            text += "\nПропущено записей — \(result.notices.count): \(noticeSummary(result.notices))"
+            message = text
+            return
+        }
+        message = text
+        dismiss()
+    }
+
+    private func importAllCars() async throws {
+        guard offlineReady, let api else { return }
+        let (actor, entitlement) = try await verify(api)
+        let targets = cars.filter { canImport($0, entitlement: entitlement) }
+        guard !targets.isEmpty else {
+            throw GarageError("Нет автомобилей, доступных для импорта.")
+        }
+        let skipped = cars.count - targets.count
+        var importedCars = 0
+        var importedRecords = 0
+        var updatedRecords = 0
+        var notices: [String] = []
+        var failures: [String] = []
+        var lastLocal: UUID?
+        for item in targets {
+            do {
+                try Task.checkCancellation()
+                let result = try await importRemote(item, api: api, actor: actor.id, entitlement: entitlement)
+                lastLocal = result.localCar
+                importedCars += 1
+                importedRecords += result.imported
+                updatedRecords += result.updated
+                notices.append(contentsOf: result.notices.map { "«\(item.name)»: \($0)" })
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                failures.append("«\(item.name)»: \(error.localizedDescription)")
+            }
+        }
+        if let lastLocal { garage.selection = lastLocal }
+        if failures.isEmpty && notices.isEmpty && skipped == 0 {
+            message = "Импортировано автомобилей — \(importedCars), записей — \(importedRecords + updatedRecords)."
+            dismiss()
+            return
+        }
+        var lines = ["Импортировано автомобилей — \(importedCars) из \(targets.count), записей — \(importedRecords + updatedRecords)."]
+        if updatedRecords > 0 { lines.append("Обновлено записей — \(updatedRecords).") }
+        if skipped > 0 {
+            lines.append("Пропущено автомобилей — \(skipped): нет доступа Pro или привязаны к другому аккаунту.")
+        }
+        if !failures.isEmpty {
+            lines.append("Ошибки (\(failures.count)): \(failures.joined(separator: "; "))")
+        }
+        if !notices.isEmpty {
+            lines.append("Пропущено записей (\(notices.count)): \(noticeSummary(notices))")
+        }
+        message = lines.joined(separator: "\n")
+    }
+
+    private func importRemote(
+        _ item: ProAPI.RemoteCar,
+        api: ProAPI,
+        actor: Int64,
+        entitlement: ProAPI.Access
+    ) async throws -> ImportResult {
+        guard offlineReady, let store = garage.store else {
+            throw GarageError("Локальный гараж недоступен.")
+        }
+        let remote = try await api.records(car: item.id)
+        try Task.checkCancellation()
+        let origin = api.serverOrigin.absoluteString
+        var snapshot = garage.data
+        if snapshot.proJournals?.contains(where: {
+            $0.scope.remoteCar == item.id && $0.scope.effectiveOrigin == origin && $0.scope.account != actor
+        }) == true {
+            throw GarageError("Автомобиль привязан к другому аккаунту.")
+        }
+        let existing = snapshot.proJournals?.first(where: {
+            $0.scope.remoteCar == item.id && $0.scope.effectiveOrigin == origin && $0.scope.account == actor
+        })
+        let localCar: Car
+        if let existing, let bound = snapshot.cars.first(where: { $0.id == existing.scope.localCar }) {
+            localCar = bound
+        } else {
+            localCar = Car(name: item.name)
+            snapshot.cars.append(localCar)
+        }
+        let target = ProScope(localCar: localCar.id, account: actor, remoteCar: item.id, origin: origin)
+        var journal = try snapshot.journal(for: target)
+        let entries = snapshot.entries.filter { $0.carID == localCar.id }
+        let plan = journal.plan(entries: entries, remote: remote,
+                                writable: item.writesAllowed && entitlement.writable,
+                                includeDeletions: false)
+        let imports = plan.downloads.map { journal.stageDownload($0) }
+        let applied = plan.updates + imports
+        for update in applied { try journal.apply(update, to: &snapshot) }
+        try snapshot.bind(journal)
+        guard offlineReady, garage.store === store else {
+            throw GarageError("Локальный гараж изменился. Повторите импорт.")
+        }
+        try garage.save(snapshot)
+        return ImportResult(localCar: localCar.id, name: item.name,
+                            imported: imports.count, updated: plan.updates.count,
+                            notices: plan.notices)
     }
 
     private func verify(_ api: ProAPI) async throws -> (ProAPI.User, ProAPI.Access) {
@@ -468,13 +683,13 @@ struct ProView: View {
 
     private func prepare() async throws {
         preview = nil
-        guard let api, let chosen else { return }
+        guard let api, let chosen, let car else { return }
         let (actor, entitlement) = try await verify(api)
         guard let selected = try await api.cars().first(where: { $0.id == chosen && $0.active }) else {
             throw GarageError("Автомобиль больше недоступен.")
         }
         guard entitlement.pro || !selected.owner else { throw GarageError("Для синхронизации своего автомобиля требуется Pro.") }
-        let target = scope(selected, account: actor.id, origin: api.serverOrigin)
+        let target = scope(selected, account: actor.id, origin: api.serverOrigin, localCar: car.id)
         let journal = try garage.data.journal(for: target)
         let remote = try await api.records(car: selected.id)
         guard offlineReady else { throw GarageError("Локальный гараж недоступен.") }
@@ -486,7 +701,7 @@ struct ProView: View {
     }
 
     private func apply() async throws {
-        guard !Self.applying, let approved = preview, let api else { return }
+        guard !Self.applying, let approved = preview, let api, let car else { return }
         Self.applying = true
         defer { Self.applying = false }
         let omitted = skippedUploads
@@ -573,6 +788,7 @@ struct ProView: View {
         guard let api else { return }
         let (actor, entitlement) = try await verify(api)
         if case .addCar = action {
+            guard let car else { throw GarageError("Автомобиль не выбран.") }
             guard entitlement.pro, entitlement.writable, offlineReady,
                   (garage.data.proJournals ?? []).allSatisfy({ $0.scope.localCar != car.id }) else {
                 throw GarageError("Проверьте доступ Pro и текущую привязку автомобиля.")

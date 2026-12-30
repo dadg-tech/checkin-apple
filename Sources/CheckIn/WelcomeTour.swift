@@ -3,6 +3,7 @@ import SwiftUI
 struct WelcomeTour: View {
     let add: () -> Void
     let settings: () -> Void
+    var signIn: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var scheme
     @State private var step = 0
@@ -46,6 +47,12 @@ struct WelcomeTour: View {
                         }
                         Button("Добавить автомобиль", action: add)
                             .buttonStyle(.bordered).controlSize(.large).keyboardShortcut("n")
+                        #if PRO_ENABLED
+                        if let signIn {
+                            Button("Войти через Check-in", systemImage: "person.crop.circle.badge.checkmark", action: signIn)
+                                .buttonStyle(.bordered).controlSize(.large)
+                        }
+                        #endif
                     }
                     Button("Синхронизация и резервные копии", action: settings).buttonStyle(.borderless)
                 }.padding(20).frame(maxWidth: .infinity).frame(minHeight: bounds.size.height)
