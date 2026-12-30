@@ -40,13 +40,13 @@ jobs:
         run: >-
           xcodebuild -quiet -project CheckIn.xcodeproj -scheme CheckInMac
           -destination 'generic/platform=macOS' -derivedDataPath .build/ci-macos
-          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -skipPackagePluginValidation build
       - name: Build iOS app, widget and watch
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
         run: >-
           xcodebuild -quiet -project CheckIn.xcodeproj -scheme CheckInMobile
           -destination 'generic/platform=iOS Simulator' -derivedDataPath .build/ci-ios
-          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -skipPackagePluginValidation build
       # The preview build omits CLOUD_ENABLED, so it does not replace the full macOS build.
       - name: Build macOS preview
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}

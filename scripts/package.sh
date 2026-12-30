@@ -32,6 +32,8 @@ case "$mode" in
     if [[ "$mode" == developer-id ]]; then
       method=developer-id
       : "${NOTARY_PROFILE:?Specify a notarytool keychain profile}"
+      [[ -n "${SPARKLE_PUBLIC_ED_KEY:-}" ]] ||
+        { echo "Specify SPARKLE_PUBLIC_ED_KEY; without it the app cannot update itself" >&2; exit 1; }
       security find-identity -p codesigning -v | grep -F "Developer ID Application:" | grep -F "($DEVELOPMENT_TEAM)" >/dev/null ||
         { echo "No Developer ID Application identity for this team" >&2; exit 1; }
     fi
@@ -46,7 +48,7 @@ case "$mode" in
       conditions=(SWIFT_ACTIVE_COMPILATION_CONDITIONS="\$(inherited) CLOUD_ENABLED PRO_ENABLED APP_STORE")
     fi
     if [[ "$mode" == developer-id ]]; then
-      conditions+=(SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}")
+      conditions+=(SPARKLE_PUBLIC_ED_KEY="$SPARKLE_PUBLIC_ED_KEY")
     fi
     xcodebuild -project CheckIn.xcodeproj -scheme "$scheme" -destination "generic/platform=$platform" \
       -archivePath "$archive" -configuration Release DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
