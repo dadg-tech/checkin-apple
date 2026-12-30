@@ -22,34 +22,32 @@ jobs:
         run: swift test
 
   build:
-    name: Build ${{ matrix.name }}
+    name: Build apps
     # Swift 6.3.3 in Xcode 26.6 crashes while compiling MaintenanceView.swift.
+    # One job for all builds: GitHub often cannot supply several xcode-27 runners at once.
     runs-on: xcode-27
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # The preview build omits CLOUD_ENABLED, so the full macOS app needs its own build.
-          - name: macOS preview
-            command: ./build-local.sh
-          - name: macOS app and widget
-            command: >-
-              xcodegen generate &&
-              xcodebuild -quiet -project CheckIn.xcodeproj -scheme CheckInMac
-              -destination 'generic/platform=macOS' -derivedDataPath .build/ci-macos
-              ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
-          - name: iOS app, widget and watch
-            command: >-
-              xcodegen generate &&
-              xcodebuild -quiet -project CheckIn.xcodeproj -scheme CheckInMobile
-              -destination 'generic/platform=iOS Simulator' -derivedDataPath .build/ci-ios
-              ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Install XcodeGen
         run: command -v xcodegen || brew install xcodegen
-      - name: Build
-        run: ${{ matrix.command }}
+      - name: Generate project
+        id: project
+        run: xcodegen generate
+      - name: Build macOS app and widget
+        run: >-
+          xcodebuild -quiet -project CheckIn.xcodeproj -scheme CheckInMac
+          -destination 'generic/platform=macOS' -derivedDataPath .build/ci-macos
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+      - name: Build iOS app, widget and watch
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        run: >-
+          xcodebuild -quiet -project CheckIn.xcodeproj -scheme CheckInMobile
+          -destination 'generic/platform=iOS Simulator' -derivedDataPath .build/ci-ios
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+      # The preview build omits CLOUD_ENABLED, so it does not replace the full macOS build.
+      - name: Build macOS preview
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        run: ./build-local.sh
