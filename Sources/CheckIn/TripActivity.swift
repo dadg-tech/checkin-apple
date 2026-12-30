@@ -1,5 +1,6 @@
 #if os(iOS)
 import ActivityKit
+import Defaults
 import Foundation
 import GarageCore
 
@@ -24,8 +25,7 @@ enum TripActivity {
         let prior = refreshTask
         refreshTask = Task {
             await prior?.value
-            let defaults = UserDefaults.standard
-            let show = defaults.bool(forKey: "trip.showCost") && !defaults.bool(forKey: "requireUnlock")
+            let show = Defaults[.tripShowCost] && !Defaults[.requireUnlock]
             for activity in Activity<TripActivityAttributes>.activities {
                 let id = activity.attributes.carID
                 guard data.cars.contains(where: { $0.id == id }) else {

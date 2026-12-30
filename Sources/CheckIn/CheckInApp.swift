@@ -1,10 +1,14 @@
-import SwiftUI
+import Defaults
 import LocalAuthentication
+import SwiftUI
 
 @main
 struct CheckInApp: App {
     #if os(macOS)
-    @AppStorage("showQuickMenu") private var showQuickMenu = true
+    @Default(.showQuickMenu) private var showQuickMenu
+    #endif
+    #if os(macOS) && canImport(Sparkle) && !APP_STORE
+    @StateObject private var updater = AppUpdater()
     #endif
     init() {
         #if os(iOS)
@@ -24,6 +28,14 @@ struct CheckInApp: App {
         Window("Check-in", id: "garage") { AccessView() }
             .windowStyle(.hiddenTitleBar)
             .defaultSize(width: 1200, height: 776)
+            #if os(macOS) && canImport(Sparkle) && !APP_STORE
+            .commands {
+                CommandGroup(after: .appInfo) {
+                    Button("Проверить обновления…") { updater.checkForUpdates() }
+                        .disabled(!updater.canCheckForUpdates)
+                }
+            }
+            #endif
         MenuBarExtra("Check-in", systemImage: "car.side.fill", isInserted: $showQuickMenu) {
             CaptureMenu()
         }.menuBarExtraStyle(.window)
@@ -35,7 +47,7 @@ struct CheckInApp: App {
 
 struct AccessView: View {
     @State private var garage = Garage()
-    @AppStorage("requireUnlock") private var requireUnlock = false
+    @Default(.requireUnlock) private var requireUnlock
     @Environment(\.scenePhase) private var phase
     @State private var authorized = false
     @State private var reason: String?

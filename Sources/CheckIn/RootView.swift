@@ -1,3 +1,4 @@
+import Defaults
 import SwiftUI
 import GarageCore
 
@@ -6,13 +7,24 @@ struct RootView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.undoManager) private var undo
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("appearance") private var appearance = 0
+    @Default(.appearance) private var appearance
     @State private var garage: Garage
     init(garage: Garage = Garage()) { _garage = State(initialValue: garage) }
     @State private var addingCar = false
     @State private var settings = false
+    #if PRO_ENABLED
+    @State private var proSignIn = false
+    #endif
     @State private var compactColumn = NavigationSplitViewColumn.sidebar
     @State private var columns = NavigationSplitViewVisibility.all
+
+    private func welcomeTour() -> WelcomeTour {
+        #if PRO_ENABLED
+        WelcomeTour(add: { addingCar = true }, settings: { settings = true }, signIn: { proSignIn = true })
+        #else
+        WelcomeTour(add: { addingCar = true }, settings: { settings = true })
+        #endif
+    }
 
     var body: some View {
         Group {
@@ -36,11 +48,11 @@ struct RootView: View {
                     Button("Открыть локальную копию") { Task { await garage.start(cloudRequested: false) } }
                 }
             } else {
-                WelcomeTour(add: { addingCar = true }, settings: { settings = true })
+                welcomeTour()
             }
             #else
             if garage.data.cars.isEmpty && garage.store != nil {
-                WelcomeTour(add: { addingCar = true }, settings: { settings = true })
+                welcomeTour()
             } else {
                 NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
                     List(selection: $garage.selection) {
@@ -106,7 +118,7 @@ struct RootView: View {
                     } else if let car = garage.car {
                         Dashboard(car: car).id(car.id)
                     } else {
-                        WelcomeTour(add: { addingCar = true }, settings: { settings = true })
+                        welcomeTour()
                             .frame(maxWidth: .infinity, maxHeight: .infinity).garageCanvas(scheme)
                     }
                 }
@@ -115,6 +127,9 @@ struct RootView: View {
         }
         .sheet(isPresented: $addingCar) { CarEditor(original: nil) }
         .sheet(isPresented: $settings) { StoragePanel() }
+        #if PRO_ENABLED
+        .sheet(isPresented: $proSignIn) { ProView(car: nil) }
+        #endif
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: garage.selection)
         .modifier(SearchRouting(garage: garage))
         .environment(garage)

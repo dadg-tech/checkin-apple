@@ -1,4 +1,8 @@
 import Foundation
+import HTTPTypes
+import OpenAPIRuntime
+import OpenAPIURLSession
+import Synchronization
 
 public actor ProAPI {
     public static let origin = URL(string: "https://drivein.dadg.ru")!
@@ -120,10 +124,6 @@ public actor ProAPI {
         }
     }
 
-    private struct ErrorBody: Decodable {
-        struct Detail: Decodable { let code: String }
-        let error: Detail
-    }
     private struct History: Decodable {
         let year: String
         let availableYears: [String]
@@ -131,16 +131,6 @@ public actor ProAPI {
         var serviceLogs: [Log]
         var readings: [Reading]
     }
-    private struct CreatedCar: Decodable { let car: RemoteCar }
-    private struct CarName: Encodable { let name: String }
-    private struct Cars: Decodable { let cars: [RemoteCar] }
-    private struct LogResult: Decodable { let log: Log }
-    private struct ReadingResult: Decodable { let reading: Reading }
-    private struct Issued: Decodable { let url: URL }
-    private struct Code: Encodable { let code: String }
-
-    private struct DossierShareRequest: Encodable { let hideAmounts: Bool }
-    private struct EmptyObject: Encodable {}
 
     private final class RejectRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -149,9 +139,9 @@ public actor ProAPI {
         }
     }
 
-    private let session: URLSession
     private let sessions: ProSessions
-    private var cookie: HTTPCookie?
+    private let credentials: ProCredentialStore
+    private let client: Client
 
     public init(cookie: HTTPCookie, origin: URL = ProAPI.origin) throws {
         try self.init(cookie: cookie, origin: origin, configuration: .ephemeral)
@@ -169,20 +159,25 @@ public actor ProAPI {
             throw GarageError("Сеанс Check-in недоступен. Войдите снова.")
         }
         self.serverOrigin = origin
-        self.cookie = cookie
         self.sessions = sessions
+        let credentials = ProCredentialStore(cookie: cookie, origin: origin, sessions: sessions)
+        self.credentials = credentials
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 60
-        session = URLSession(configuration: config, delegate: RejectRedirect(), delegateQueue: nil)
+        let session = URLSession(configuration: config, delegate: RejectRedirect(), delegateQueue: nil)
+        let transport = URLSessionTransport(configuration: .init(session: session))
+        self.client = Client(serverURL: origin, transport: ProAPITransport(base: transport),
+                             middlewares: [AuthMiddleware(store: credentials)])
     }
 
     public func signIn() async throws -> (session: Session, remembered: Bool) {
         let account = try await verifiedAccount(expected: nil)
         try Task.checkCancellation()
-        guard let cookie, let user = account.user else { throw Failure(status: 401, code: nil) }
+        guard let cookie = credentials.cookie(), let user = account.user else { throw Failure(status: 401, code: nil) }
         let remembered = await sessions.remember(cookie, origin: serverOrigin, userID: user.id)
         return (account, remembered)
     }
@@ -197,51 +192,129 @@ public actor ProAPI {
         return account
     }
 
-    public func account() async throws -> Session { try await read("/me") }
-    public func loginStatus() async throws -> Session { try await read("/auth/session") }
-    public func cars() async throws -> [RemoteCar] { try await read("/cars", as: Cars.self).cars }
-    public func refresh() async throws -> Session { try await read("/access/recheck", method: "POST") }
+    public func account() async throws -> Session {
+        let output = try await unwrap { try await client.getMe(.init()) }
+        switch output {
+        case .ok(let response):
+            return Self.session(try response.body.json)
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
+    }
+
+    public func loginStatus() async throws -> Session {
+        let output = try await unwrap { try await client.getAuthSession(.init()) }
+        switch output {
+        case .ok(let response):
+            return Self.session(try response.body.json)
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
+    }
+
+    public func cars() async throws -> [RemoteCar] {
+        let output = try await unwrap { try await client.listCars(.init()) }
+        switch output {
+        case .ok(let response):
+            return try response.body.json.cars.map(Self.remoteCar)
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
+    }
+
+    public func refresh() async throws -> Session {
+        let output = try await unwrap { try await client.recheckAccess(.init()) }
+        switch output {
+        case .ok(let response):
+            return Self.session(try response.body.json)
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
+    }
+
     public func forget() async {
-        guard let cookie else { return }
-        self.cookie = nil
+        guard let cookie = credentials.take() else { return }
         await sessions.forget(cookie, origin: serverOrigin)
     }
 
     public func logout() async throws {
-        guard let cookie else { return }
+        guard let cookie = credentials.cookie() else { return }
         await forget()
-        _ = try await request("/auth/logout", method: "POST", logoutCookie: cookie)
+        _ = try await unwrap {
+            try await ProAPITaskContext.$logoutCookie.withValue(cookie) {
+                try await client.logout(.init())
+            }
+        }
     }
-    public func family() async throws -> Family { try await read("/family") }
+
+    public func family() async throws -> Family {
+        let output = try await unwrap { try await client.getFamily(.init()) }
+        switch output {
+        case .ok(let response):
+            return Self.family(try response.body.json)
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
+    }
 
     public func issueInvite(car: Int64, key: UUID) async throws -> URL {
-        let issued: Issued = try await read("/cars/\(car)/family/invites", method: "POST", key: key.uuidString)
-        guard issued.url.scheme == "https", issued.url.host == "t.me" else {
+        let output = try await unwrap {
+            try await client.issueInvite(.init(
+                path: .init(carId: car),
+                headers: .init(Idempotency_hyphen_Key: key.uuidString)
+            ))
+        }
+        let issued: Components.Schemas.Issued
+        switch output {
+        case .ok(let response):
+            issued = try response.body.json
+        case .created(let response):
+            issued = try response.body.json
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
+        guard let url = URL(string: issued.url), url.scheme == "https", url.host == "t.me" else {
             throw GarageError("Сервер вернул неизвестную ссылку.")
         }
-        return issued.url
+        return url
     }
 
     public func revokeInvite(_ id: Int64) async throws {
-        _ = try await request("/family/invites/\(id)", method: "DELETE")
+        _ = try await unwrap {
+            try await client.revokeInvite(.init(path: .init(inviteId: id)))
+        }
     }
 
     public func revokeMember(car: Int64, user: Int64) async throws {
-        _ = try await request("/cars/\(car)/family/members/\(user)", method: "DELETE")
+        _ = try await unwrap {
+            try await client.revokeMember(.init(path: .init(carId: car, userId: user)))
+        }
     }
 
     public func redeem(_ code: String) async throws {
-        _ = try await request("/family/redeem", method: "POST", body: JSONEncoder().encode(Code(code: code)))
+        _ = try await unwrap {
+            try await client.redeemInvite(.init(body: .json(.init(code: code))))
+        }
     }
 
     public func addCar(name: String) async throws -> RemoteCar {
-        let body = try JSONEncoder().encode(CarName(name: name))
-        return try await read("/cars", as: CreatedCar.self, method: "POST", body: body).car
+        let output = try await unwrap {
+            try await client.createCar(.init(body: .json(.init(name: name))))
+        }
+        let created: Components.Schemas.CreatedCar
+        switch output {
+        case .ok(let response):
+            created = try response.body.json
+        case .created(let response):
+            created = try response.body.json
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
+        return Self.remoteCar(created.car)
     }
 
     public func records(car: Int64) async throws -> [ProRemoteRecord] {
-        let path = "/cars/\(car)/history"
-        var history = try await read(path, as: History.self)
+        var history = try await fetchHistory(car: car, year: nil)
         let years = history.availableYears
         guard years.isEmpty || (Set(years).count == years.count && years.contains(history.year)) else {
             throw GarageError("Проверьте доступные годы в истории автомобиля.")
@@ -251,7 +324,7 @@ public actor ProAPI {
             guard year.utf8.count == 4, year.utf8.allSatisfy({ (48...57).contains($0) }) else {
                 throw GarageError("Неизвестный год в истории автомобиля.")
             }
-            let page = try await read(path + "?year=" + year, as: History.self)
+            let page = try await fetchHistory(car: car, year: year)
             guard page.year == year, page.availableYears == years else {
                 throw GarageError("История изменилась. Обновите предпросмотр.")
             }
@@ -266,22 +339,98 @@ public actor ProAPI {
             + mileageRows.filter { $0.source == "manual" }.map(\.record)
     }
 
+    private func fetchHistory(car: Int64, year: String?) async throws -> History {
+        let output = try await unwrap {
+            try await client.getHistory(.init(
+                path: .init(carId: car),
+                query: .init(year: year)
+            ))
+        }
+        switch output {
+        case .ok(let response):
+            return Self.history(try response.body.json)
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
+    }
+
     public func create(car: Int64, upload: ProUpload, ledgerCurrency: LedgerCurrency = .rub) async throws -> ProRemoteRecord {
-        let path = "/cars/\(car)/" + upload.record.route.rawValue
         let body = try upload.record.payload(ledgerCurrency: ledgerCurrency)
         let key = "apple-v1-\(upload.localID.uuidString.lowercased())"
         switch upload.record.route {
-        case .expense: return try await read(path, as: Expense.self, method: "POST", body: body, key: key).record
-        case .service: return try await read(path, as: LogResult.self, method: "POST", body: body, key: key).log.record()
-        case .mileage: return try await read(path, as: ReadingResult.self, method: "POST", body: body, key: key).reading.record
+        case .expense:
+            let input = try JSONDecoder().decode(Components.Schemas.ExpenseInput.self, from: body)
+            let output = try await unwrap {
+                try await client.createExpense(.init(
+                    path: .init(carId: car),
+                    headers: .init(Idempotency_hyphen_Key: key),
+                    body: .json(input)
+                ))
+            }
+            let created: Components.Schemas.Expense
+            switch output {
+            case .ok(let response):
+                created = try response.body.json
+            case .created(let response):
+                created = try response.body.json
+            case .undocumented(let statusCode, _):
+                throw Failure(status: statusCode, code: nil)
+            }
+            return Self.expense(created).record
+        case .service:
+            let input = try JSONDecoder().decode(Components.Schemas.ServiceLogInput.self, from: body)
+            let output = try await unwrap {
+                try await client.createServiceLog(.init(
+                    path: .init(carId: car),
+                    headers: .init(Idempotency_hyphen_Key: key),
+                    body: .json(input)
+                ))
+            }
+            let created: Components.Schemas.LogResult
+            switch output {
+            case .ok(let response):
+                created = try response.body.json
+            case .created(let response):
+                created = try response.body.json
+            case .undocumented(let statusCode, _):
+                throw Failure(status: statusCode, code: nil)
+            }
+            return Self.log(created.log).record()
+        case .mileage:
+            let input = try JSONDecoder().decode(Components.Schemas.OdometerReadingInput.self, from: body)
+            let output = try await unwrap {
+                try await client.createOdometerReading(.init(
+                    path: .init(carId: car),
+                    headers: .init(Idempotency_hyphen_Key: key),
+                    body: .json(input)
+                ))
+            }
+            let created: Components.Schemas.ReadingResult
+            switch output {
+            case .ok(let response):
+                created = try response.body.json
+            case .created(let response):
+                created = try response.body.json
+            case .undocumented(let statusCode, _):
+                throw Failure(status: statusCode, code: nil)
+            }
+            return Self.reading(created.reading).record
         }
     }
 
     public func deleteRecord(car: Int64, route: ProRecord.Route, id: Int64) async throws {
-        guard route != .mileage else {
+        switch route {
+        case .mileage:
             throw GarageError("Сервер не поддерживает удаление ручных показаний одометра.")
+        case .expense:
+            _ = try await unwrap {
+                try await client.deleteExpense(.init(path: .init(carId: car, recordId: id)))
+            }
+        case .service:
+            _ = try await unwrap {
+                try await client.deleteServiceLog(.init(path: .init(carId: car, recordId: id)))
+            }
         }
-        _ = try await request("/cars/\(car)/\(route.rawValue)/\(id)", method: "DELETE")
     }
 
     public func uploadAttachment(car: Int64, route: ProRecord.Route, id: Int64, localID: UUID, data: Data) async throws {
@@ -293,25 +442,28 @@ public actor ProAPI {
         case .mileage: throw GarageError("Вложения не поддерживаются для показаний одометра.")
         }
         let (mimeType, ext) = Self.detectAttachmentType(data)
-        let boundary = "CheckIn-\(UUID().uuidString)"
-        var body = Data()
-        body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"\(targetField)\"\r\n\r\n".utf8))
-        body.append(Data("\(id)\r\n".utf8))
-        body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"receipt.\(ext)\"\r\n".utf8))
-        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
-        body.append(data)
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-
-        let url = URL(string: "/api/v1/cars/\(car)/attachments", relativeTo: serverOrigin)!.absoluteURL
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        req.httpMethod = "POST"
-        req.httpBody = body
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.setValue("apple-att-v1-\(localID.uuidString.lowercased())", forHTTPHeaderField: "Idempotency-Key")
-        _ = try await send(req)
+        let namePart = MultipartRawPart(
+            name: targetField,
+            headerFields: [:],
+            body: HTTPBody(Data("\(id)".utf8))
+        )
+        let filePart = MultipartRawPart(
+            name: "file",
+            filename: "receipt.\(ext)",
+            headerFields: [.contentType: mimeType],
+            body: HTTPBody(data)
+        )
+        let body: MultipartBody<Operations.createAttachment.Input.Body.multipartFormPayload> = [
+            .undocumented(namePart),
+            .undocumented(filePart)
+        ]
+        _ = try await unwrap {
+            try await client.createAttachment(.init(
+                path: .init(carId: car),
+                headers: .init(Idempotency_hyphen_Key: "apple-att-v1-\(localID.uuidString.lowercased())"),
+                body: .multipartForm(body)
+            ))
+        }
     }
 
     private static func detectAttachmentType(_ data: Data) -> (mime: String, ext: String) {
@@ -330,8 +482,22 @@ public actor ProAPI {
     }
 
     public func shareDossier(car: Int64, includeCosts: Bool) async throws -> URL {
-        let body = try JSONEncoder().encode(DossierShareRequest(hideAmounts: !includeCosts))
-        let res = try await read("/cars/\(car)/service-book/share", as: DossierLink.self, method: "POST", body: body)
+        let output = try await unwrap {
+            try await client.createServiceBookShare(.init(
+                path: .init(carId: car),
+                body: .json(.init(hideAmounts: !includeCosts))
+            ))
+        }
+        let link: Components.Schemas.DossierLink
+        switch output {
+        case .ok(let response):
+            link = try response.body.json
+        case .created(let response):
+            link = try response.body.json
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
+        let res = DossierLink(path: link.path)
         guard let url = URL(string: res.path, relativeTo: serverOrigin)?.absoluteURL else {
             throw GarageError("Сервер вернул некорректную ссылку досье.")
         }
@@ -339,12 +505,28 @@ public actor ProAPI {
     }
 
     public func revokeDossier(car: Int64) async throws {
-        _ = try await request("/cars/\(car)/service-book/share", method: "DELETE")
+        _ = try await unwrap {
+            try await client.deleteServiceBookShare(.init(path: .init(carId: car)))
+        }
     }
 
     public func createWorkshopLink(car: Int64) async throws -> (url: URL, expiresAt: String?) {
-        let body = try JSONEncoder().encode(EmptyObject())
-        let res = try await read("/cars/\(car)/sto-link", as: WorkshopLink.self, method: "POST", body: body)
+        let output = try await unwrap {
+            try await client.createWorkshopLink(.init(
+                path: .init(carId: car),
+                body: .json(.init())
+            ))
+        }
+        let link: Components.Schemas.WorkshopLink
+        switch output {
+        case .ok(let response):
+            link = try response.body.json
+        case .created(let response):
+            link = try response.body.json
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
+        let res = WorkshopLink(path: link.path, expiresAt: link.expiresAt)
         guard let url = URL(string: res.path, relativeTo: serverOrigin)?.absoluteURL else {
             throw GarageError("Сервер вернул некорректную ссылку для СТО.")
         }
@@ -352,15 +534,33 @@ public actor ProAPI {
     }
 
     public func revokeWorkshopLink(car: Int64) async throws {
-        _ = try await request("/cars/\(car)/sto-link", method: "DELETE")
+        _ = try await unwrap {
+            try await client.deleteWorkshopLink(.init(path: .init(carId: car)))
+        }
     }
 
     public func calendarFeedState() async throws -> CalendarFeedState {
-        try await read("/calendar/feed", as: CalendarFeedState.self)
+        let output = try await unwrap { try await client.getCalendarFeed(.init()) }
+        switch output {
+        case .ok(let response):
+            return Self.calendarFeedState(try response.body.json)
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
     }
 
     public func createOrRotateCalendarFeed() async throws -> URL {
-        let res = try await read("/calendar/feed", as: CalendarFeedState.self, method: "POST")
+        let output = try await unwrap { try await client.createCalendarFeed(.init()) }
+        let feed: Components.Schemas.CalendarFeedState
+        switch output {
+        case .ok(let response):
+            feed = try response.body.json
+        case .created(let response):
+            feed = try response.body.json
+        case .undocumented(let statusCode, _):
+            throw Failure(status: statusCode, code: nil)
+        }
+        let res = Self.calendarFeedState(feed)
         guard let path = res.path, let url = URL(string: path, relativeTo: serverOrigin)?.absoluteURL else {
             throw GarageError("Сервер не вернул адрес iCal-подписки.")
         }
@@ -368,64 +568,254 @@ public actor ProAPI {
     }
 
     public func revokeCalendarFeed() async throws {
-        _ = try await request("/calendar/feed", method: "DELETE")
+        _ = try await unwrap { try await client.deleteCalendarFeed(.init()) }
     }
 
-    private func read<T: Decodable>(_ path: String, as: T.Type = T.self, method: String = "GET",
-                                    body: Data? = nil, key: String? = nil) async throws -> T {
-        let data = try await request(path, method: method, body: body, key: key)
-        return try JSONDecoder().decode(T.self, from: data)
-    }
-
-    private func request(_ path: String, method: String, body: Data? = nil, key: String? = nil,
-                         logoutCookie: HTTPCookie? = nil) async throws -> Data {
-        try Task.checkCancellation()
-        let url = URL(string: "/api/v1" + path, relativeTo: serverOrigin)!.absoluteURL
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.httpMethod = method
-        request.httpBody = body
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        if let key { request.setValue(key, forHTTPHeaderField: "Idempotency-Key") }
-        return try await send(request, logoutCookie: logoutCookie)
-    }
-
-    private func send(_ input: URLRequest, logoutCookie: HTTPCookie? = nil) async throws -> Data {
-        guard let credential = logoutCookie ?? cookie, credential.expiresDate.map({ $0 > .now }) ?? true else {
-            await forget()
-            throw Failure(status: 401, code: nil)
+    private func unwrap<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch let error as ClientError {
+            throw error.underlyingError
         }
-        var request = input
-        request.setValue(HTTPCookie.requestHeaderFields(with: [credential])["Cookie"], forHTTPHeaderField: "Cookie")
-        let (data, response) = try await session.data(for: request)
-        try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        if logoutCookie == nil {
-            if http.statusCode == 401 {
-                await forget()
-            } else if let header = http.value(forHTTPHeaderField: "Set-Cookie") {
-                try await receiveCookie(header, for: credential)
+    }
+
+    private static func session(_ value: Components.Schemas.Session) -> Session {
+        Session(
+            user: value.user.map { User(id: $0.id, displayName: $0.displayName) },
+            access: value.access.map {
+                Access(tier: $0.tier, role: $0.role, read_only: $0.read_only,
+                       subscribe_url: $0.subscribe_url, tributeUrl: $0.tributeUrl)
+            },
+            consentRequired: value.consentRequired
+        )
+    }
+
+    private static func remoteCar(_ value: Components.Schemas.RemoteCar) -> RemoteCar {
+        RemoteCar(
+            id: value.id,
+            name: value.name,
+            archivedAt: value.archivedAt,
+            accessRole: value.accessRole,
+            ownerDisplayName: value.ownerDisplayName,
+            writesAllowed: value.writesAllowed
+        )
+    }
+
+    private static func family(_ value: Components.Schemas.Family) -> Family {
+        Family(
+            remaining: value.remaining,
+            members: value.members.map {
+                Family.Member(carId: $0.carId, userId: $0.userId, displayName: $0.displayName)
+            },
+            invites: value.invites.map {
+                Family.Invite(id: $0.id, carId: $0.carId, redeemedAt: $0.redeemedAt, revokedAt: $0.revokedAt)
             }
-            guard cookie != nil else { throw Failure(status: 401, code: nil) }
+        )
+    }
+
+    private static func history(_ value: Components.Schemas.History) -> History {
+        History(
+            year: value.year,
+            availableYears: value.availableYears,
+            expenses: value.expenses.map(Self.expense),
+            serviceLogs: value.serviceLogs.map(Self.log),
+            readings: value.readings.map(Self.reading)
+        )
+    }
+
+    private static func calendarFeedState(_ value: Components.Schemas.CalendarFeedState) -> CalendarFeedState {
+        CalendarFeedState(
+            active: value.active,
+            createdAt: value.createdAt,
+            rotatedAt: value.rotatedAt,
+            path: value.path
+        )
+    }
+
+    private static func expense(_ value: Components.Schemas.Expense) -> Expense {
+        Expense(
+            id: value.id,
+            date: value.date,
+            datePrecision: value.datePrecision,
+            category: value.category,
+            subcategory: value.subcategory,
+            amountKopecks: value.amountKopecks,
+            odometerKm: value.odometerKm,
+            liters: value.liters,
+            isFullTank: value.isFullTank,
+            isRefund: value.isRefund,
+            missedPrevious: value.missedPrevious,
+            comment: value.comment,
+            attachmentCount: value.attachmentCount,
+            updatedAt: value.updatedAt
+        )
+    }
+
+    private static func log(_ value: Components.Schemas.Log) -> Log {
+        Log(
+            id: value.id,
+            kind: value.kind,
+            title: value.title,
+            doneDate: value.doneDate,
+            amountKopecks: value.amountKopecks,
+            odometerKm: value.odometerKm,
+            comment: value.comment,
+            expenseId: value.expenseId,
+            attachmentCount: value.attachmentCount,
+            updatedAt: value.updatedAt
+        )
+    }
+
+    private static func reading(_ value: Components.Schemas.Reading) -> Reading {
+        Reading(
+            id: value.id,
+            odometerKm: value.odometerKm,
+            recordedDate: value.recordedDate,
+            source: value.source,
+            createdAt: value.createdAt
+        )
+    }
+}
+
+private enum ProAPITaskContext {
+    @TaskLocal static var logoutCookie: HTTPCookie?
+}
+
+private struct ProAPIErrorBody: Decodable {
+    struct Detail: Decodable { let code: String }
+    let error: Detail
+}
+
+private func proAPIClientError(_ error: any Error, operationID: String) -> ClientError {
+    ClientError(operationID: operationID, operationInput: "", causeDescription: "\(error)", underlyingError: error)
+}
+
+private final class ProCredentialStore: @unchecked Sendable {
+    let sessions: ProSessions
+    let serverOrigin: URL
+    private let current: Mutex<HTTPCookie?>
+
+    init(cookie: HTTPCookie, origin: URL, sessions: ProSessions) {
+        self.sessions = sessions
+        self.serverOrigin = origin
+        self.current = Mutex(cookie)
+    }
+
+    func cookie() -> HTTPCookie? {
+        current.withLock { $0 }
+    }
+
+    func renewIfMatching(sent: HTTPCookie, next: HTTPCookie) -> Bool {
+        current.withLock {
+            guard let value = $0, value == sent else { return false }
+            $0 = next
+            return true
         }
-        guard (200..<300).contains(http.statusCode) else {
-            throw Failure(status: http.statusCode, code: (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error.code)
+    }
+
+    func take() -> HTTPCookie? {
+        current.withLock {
+            let value = $0
+            $0 = nil
+            return value
         }
-        return data
+    }
+}
+
+private struct ProAPITransport: ClientTransport {
+    let base: URLSessionTransport
+
+    func send(_ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String) async throws
+        -> (HTTPResponse, HTTPBody?) {
+        do {
+            return try await base.send(request, body: body, baseURL: baseURL, operationID: operationID)
+        } catch let error as ClientError {
+            throw error
+        } catch {
+            throw proAPIClientError(error, operationID: operationID)
+        }
+    }
+}
+
+private struct AuthMiddleware: ClientMiddleware {
+    let store: ProCredentialStore
+
+    func intercept(
+        _ request: HTTPRequest,
+        body: HTTPBody?,
+        baseURL: URL,
+        operationID: String,
+        next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        try Task.checkCancellation()
+        var request = request
+        request.headerFields[.accept] = "application/json"
+        let logoutCookie = ProAPITaskContext.logoutCookie
+        let credential: HTTPCookie
+        if let logoutCookie {
+            credential = logoutCookie
+        } else {
+            guard let active = store.cookie(), active.expiresDate.map({ $0 > .now }) ?? true else {
+                await forget()
+                throw ProAPI.Failure(status: 401, code: nil)
+            }
+            credential = active
+        }
+        request.headerFields[.cookie] = HTTPCookie.requestHeaderFields(with: [credential])["Cookie"]
+        let (response, responseBody) = try await next(request, body, baseURL)
+        do {
+            var data = Data()
+            if let responseBody {
+                for try await chunk in responseBody {
+                    data.append(contentsOf: chunk)
+                }
+            }
+            try Task.checkCancellation()
+            let collected: HTTPBody? = responseBody == nil ? nil : HTTPBody(data)
+            if logoutCookie == nil {
+                if response.status.code == 401 {
+                    await forget()
+                } else if let header = response.headerFields[.setCookie] {
+                    try await receiveCookie(header, for: credential)
+                }
+                guard store.cookie() != nil else {
+                    throw ProAPI.Failure(status: 401, code: nil)
+                }
+            }
+            guard (200..<300).contains(response.status.code) else {
+                throw ProAPI.Failure(status: response.status.code,
+                                     code: errorCode(from: data))
+            }
+            return (response, collected)
+        } catch let error as CancellationError {
+            throw error
+        } catch let error as ClientError {
+            throw error
+        } catch {
+            throw proAPIClientError(error, operationID: operationID)
+        }
+    }
+
+    private func forget() async {
+        guard let cookie = store.take() else { return }
+        await store.sessions.forget(cookie, origin: store.serverOrigin)
     }
 
     private func receiveCookie(_ header: String, for sent: HTTPCookie) async throws {
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: serverOrigin)
-        guard cookie != nil, let next = cookies.first(where: { $0.name == sent.name }) else { return }
-        // Check-in extends the deadline without changing the session identity.
-        guard next.domain.lowercased() == serverOrigin.host?.lowercased(), next.path == "/",
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: store.serverOrigin)
+        guard let next = cookies.first(where: { $0.name == sent.name }) else { return }
+        guard next.domain.lowercased() == store.serverOrigin.host?.lowercased(), next.path == "/",
               next.value == sent.value, (!sent.isSecure || next.isSecure), (!sent.isHTTPOnly || next.isHTTPOnly),
               next.expiresDate.map({ $0 > .now }) ?? false else {
             await forget()
-            throw Failure(status: 401, code: nil)
+            throw ProAPI.Failure(status: 401, code: nil)
         }
-        cookie = next
-        await sessions.renew(next, origin: serverOrigin)
+        guard store.renewIfMatching(sent: sent, next: next) else { return }
+        await store.sessions.renew(next, origin: store.serverOrigin)
+    }
+
+    private func errorCode(from data: Data) -> String? {
+        (try? JSONDecoder().decode(ProAPIErrorBody.self, from: data))?.error.code
     }
 }
 

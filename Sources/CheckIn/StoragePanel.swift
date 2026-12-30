@@ -1,3 +1,4 @@
+import Defaults
 import SwiftUI
 import UniformTypeIdentifiers
 import GarageCore
@@ -25,15 +26,15 @@ private struct Archive: FileDocument {
 struct StoragePanel: View {
     @Environment(Garage.self) private var garage
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("showQuickMenu") private var showQuickMenu = true
-    @AppStorage("showWidgetData") private var widget = false
-    @AppStorage("garageSpotlight") private var spotlight = false
-    @AppStorage("spotlightIssue") private var spotlightIssue = false
-    @AppStorage("appearance") private var appearance = 0
-    @AppStorage("requireUnlock") private var requireUnlock = false
-    @AppStorage("units.distance") private var distanceUnitRaw = DistanceUnit.km.rawValue
-    @AppStorage("units.volume") private var volumeUnitRaw = VolumeUnit.liters.rawValue
-    @AppStorage("units.economy") private var economyUnitRaw = EconomyUnit.lPer100KM.rawValue
+    @Default(.showQuickMenu) private var showQuickMenu
+    @Default(.showWidgetData) private var widget
+    @Default(.garageSpotlight) private var spotlight
+    @Default(.spotlightIssue) private var spotlightIssue
+    @Default(.appearance) private var appearance
+    @Default(.requireUnlock) private var requireUnlock
+    @AppStorage(Defaults.Keys.distanceUnit.name) private var distanceUnitRaw = DistanceUnit.km.rawValue
+    @AppStorage(Defaults.Keys.volumeUnit.name) private var volumeUnitRaw = VolumeUnit.liters.rawValue
+    @AppStorage(Defaults.Keys.economyUnit.name) private var economyUnitRaw = EconomyUnit.lPer100KM.rawValue
     @State private var recovery = false
     @State private var disconnect = false
     @State private var account: String?
@@ -44,6 +45,9 @@ struct StoragePanel: View {
     @State private var importing = false
     @State private var restoreKey = ""
     @State private var status = ""
+    #if PRO_ENABLED
+    @State private var showPro = false
+    #endif
     private func description(_ payload: Data?) -> String {
         guard let payload else { return "Deleted" }
         if let car = try? JSONDecoder().decode(Car.self, from: payload) { return "\(car.name) · \(car.initialKM) km" }
@@ -85,6 +89,11 @@ struct StoragePanel: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 DADGAccountSection()
+                #if PRO_ENABLED
+                Section("Check-in Pro") {
+                    Button("Войти / импортировать из Check-in", systemImage: "person.crop.circle.badge.checkmark") { showPro = true }
+                }
+                #endif
                 Section("Storage") {
                     Label(garage.cloud ? "Private iCloud sync enabled" : "On this device", systemImage: garage.cloud ? "icloud" : "internaldrive")
                     if let message = garage.syncIssue { Text(message).foregroundStyle(.orange) }
@@ -181,7 +190,7 @@ struct StoragePanel: View {
                                     requireUnlock.toggle()
                                     if requireUnlock {
                                         #if os(iOS)
-                                        UserDefaults.standard.set(false, forKey: "trip.showCost")
+                                        Defaults[.tripShowCost] = false
                                         TripActivity.refresh(garage.data)
                                         #endif
                                         spotlight = false
@@ -242,6 +251,9 @@ struct StoragePanel: View {
                     dismiss()
                 } catch { status = error.localizedDescription }
             }
+            #if PRO_ENABLED
+            .sheet(isPresented: $showPro) { ProView(car: nil) }
+            #endif
         }
         #if os(macOS)
         .frame(width: 520, height: 510)

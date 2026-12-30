@@ -1,3 +1,4 @@
+import Defaults
 import GarageCore
 import SwiftUI
 
@@ -18,7 +19,9 @@ struct ParkingToolView: View {
     @State private var finalCost = ""
     @State private var status = ""
 
-    private var storageKey: String { "parking.session.\(car.id.uuidString)" }
+    private var storageKey: Defaults.Key<Data?> {
+        Defaults.Key<Data?>("parking.session.\(car.id.uuidString)", default: nil)
+    }
 
     var body: some View {
         NavigationStack {
@@ -80,7 +83,7 @@ struct ParkingToolView: View {
     }
 
     private func loadSession() {
-        if let data = UserDefaults.standard.data(forKey: storageKey),
+        if let data = Defaults[storageKey],
            let decoded = try? JSONDecoder().decode(ParkingSession.self, from: data) {
             session = decoded
             let est = decoded.estimatedCostMinor()
@@ -93,7 +96,7 @@ struct ParkingToolView: View {
         let next = ParkingSession(carID: car.id, startedAt: .now, city: city, zone: zone, plate: plate,
                                   spotNote: spotNote, plannedMinutes: hours * 60, hourlyRateMinor: rateMinor)
         if let encoded = try? JSONEncoder().encode(next) {
-            UserDefaults.standard.set(encoded, forKey: storageKey)
+            Defaults[storageKey] = encoded
         }
         session = next
         status = "Парковка сохранена."
@@ -114,7 +117,7 @@ struct ParkingToolView: View {
                 }
             }
         }
-        UserDefaults.standard.removeObject(forKey: storageKey)
+        Defaults.reset(storageKey)
         session = nil
     }
 }

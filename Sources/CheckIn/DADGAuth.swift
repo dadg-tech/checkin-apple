@@ -4,7 +4,6 @@ import SwiftUI
 
 #if CLOUD_ENABLED
 import AuthenticationServices
-import Security
 
 #if os(macOS)
 import AppKit
@@ -13,58 +12,39 @@ import UIKit
 #endif
 
 struct DADGKeychainStore: DADGAccountStore {
-    private let service = "tech.dadg.CheckIn.DADGID"
+    private let keychain = GarageKeychain(service: "tech.dadg.CheckIn.DADGID")
     private let accountKey = "current"
 
     func load() throws -> DADGAccount? {
-        var attributes = baseQuery()
-        attributes[kSecReturnData as String] = true
-        attributes[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(attributes as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        try check(status)
-        guard let data = result as? Data else { return nil }
+        let data: Data?
+        do {
+            data = try keychain.getData(accountKey)
+        } catch {
+            throw failure(error)
+        }
+        guard let data else { return nil }
         return try JSONDecoder().decode(DADGAccount.self, from: data)
     }
 
     func save(_ account: DADGAccount) throws {
         let data = try JSONEncoder().encode(account)
-        let updateStatus = SecItemUpdate(
-            baseQuery() as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary
-        )
-        if updateStatus == errSecSuccess { return }
-        guard updateStatus == errSecItemNotFound else {
-            try check(updateStatus)
-            return
+        do {
+            try keychain.setData(data, key: accountKey)
+        } catch {
+            throw failure(error)
         }
-        var attributes = baseQuery()
-        attributes[kSecValueData as String] = data
-        #if os(iOS)
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        #endif
-        try check(SecItemAdd(attributes as CFDictionary, nil))
     }
 
     func clear() throws {
-        let status = SecItemDelete(baseQuery() as CFDictionary)
-        if status != errSecItemNotFound { try check(status) }
-    }
-
-    private func baseQuery() -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: accountKey,
-            kSecAttrSynchronizable as String: false
-        ]
-    }
-
-    private func check(_ status: OSStatus) throws {
-        guard status == errSecSuccess else {
-            throw GarageError("Не удалось получить доступ к Связке ключей для DADG ID (\(status)).")
+        do {
+            try keychain.remove(accountKey)
+        } catch {
+            throw failure(error)
         }
+    }
+
+    private func failure(_ error: Error) -> GarageError {
+        GarageError("Не удалось получить доступ к Связке ключей для DADG ID (\(GarageKeychain.errorCode(error))).")
     }
 }
 

@@ -1,3 +1,4 @@
+import Defaults
 import SwiftUI
 import GarageCore
 
@@ -53,7 +54,7 @@ final class Garage {
     private(set) var recoveryBackups: RecoveryBackups?
     private(set) var recoveryBackupIssue: String?
     private(set) var recoveryBackupUpdate = UUID()
-    private(set) var automaticBackups = UserDefaults.standard.bool(forKey: "recoveryAutomaticBackups")
+    private(set) var automaticBackups = Defaults[.recoveryAutomaticBackups]
     @ObservationIgnored private var recoveryTimer: Task<Void, Never>?
     @ObservationIgnored private var recoveryCapture: Task<Void, Never>?
     @ObservationIgnored private var recoveryGeneration = UUID()
@@ -99,17 +100,17 @@ final class Garage {
         #endif
         stopRecoveryBackups()
         recoveryBackups = nil
-        var requested = cloudRequested ?? UserDefaults.standard.bool(forKey: "sync")
+        var requested = cloudRequested ?? Defaults[.cloudSync]
         #if PRO_ENABLED || CLOUD_ENABLED
         if requested && data.hasBindings {
             requested = false
-            UserDefaults.standard.set(false, forKey: "sync")
+            Defaults[.cloudSync] = false
         }
         #endif
         var directory = URL.applicationSupportDirectory.appending(path: "tech.dadg.CheckIn")
         undoManager?.removeAllActions(withTarget: self)
         failure = nil
-        if cloudRequested == false { UserDefaults.standard.set(false, forKey: "sync") }
+        if cloudRequested == false { Defaults[.cloudSync] = false }
         store?.onChange = nil
         let manual = syncTask
         manual?.cancel()
@@ -131,7 +132,7 @@ final class Garage {
             conflicts = try next.conflicts()
             store = next
             cloud = Self.supportsCloud && requested
-            if cloudRequested != nil { UserDefaults.standard.set(cloud, forKey: "sync") }
+            if cloudRequested != nil { Defaults[.cloudSync] = cloud }
             syncIssue = next.syncError?.localizedDescription
             next.onChange = { [weak self] in self?.refresh() }
             selectIfNeeded()
@@ -207,7 +208,7 @@ final class Garage {
     func setAutomaticBackups(_ enabled: Bool) {
         guard recoveryBackups != nil else { return }
         automaticBackups = enabled
-        UserDefaults.standard.set(enabled, forKey: "recoveryAutomaticBackups")
+        Defaults[.recoveryAutomaticBackups] = enabled
         stopRecoveryBackups()
         startRecoveryBackups()
     }
@@ -310,10 +311,9 @@ extension Kind {
 }
 
 func currentUnitPreferences() -> UnitPreferences {
-    let defaults = UserDefaults.standard
-    let distance = DistanceUnit(rawValue: defaults.string(forKey: "units.distance") ?? "") ?? .km
-    let volume = VolumeUnit(rawValue: defaults.string(forKey: "units.volume") ?? "") ?? .liters
-    let economy = EconomyUnit(rawValue: defaults.string(forKey: "units.economy") ?? "") ?? .lPer100KM
+    let distance = DistanceUnit(rawValue: Defaults[.distanceUnit]) ?? .km
+    let volume = VolumeUnit(rawValue: Defaults[.volumeUnit]) ?? .liters
+    let economy = EconomyUnit(rawValue: Defaults[.economyUnit]) ?? .lPer100KM
     return UnitPreferences(distance: distance, volume: volume, economy: economy)
 }
 

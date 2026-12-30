@@ -1,5 +1,5 @@
+import Defaults
 import Foundation
-import Security
 
 protocol ProSessionStore: Sendable {
     func read() throws -> Data?
@@ -8,52 +8,30 @@ protocol ProSessionStore: Sendable {
 }
 
 private struct ProKeychain: ProSessionStore {
-    private let enabled = "pro.rememberedSession"
-    private var query: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "tech.dadg.CheckIn.Pro",
-            kSecAttrAccount as String: "current",
-            kSecAttrSynchronizable as String: false
-        ]
-    }
+    private let keychain = GarageKeychain(service: "tech.dadg.CheckIn.Pro")
 
     func read() throws -> Data? {
-        guard UserDefaults.standard.bool(forKey: enabled) else { return nil }
-        var attributes = query
-        attributes[kSecReturnData as String] = true
-        attributes[kSecMatchLimit as String] = kSecMatchLimitOne
-        var data: CFTypeRef?
-        let status = SecItemCopyMatching(attributes as CFDictionary, &data)
-        if status == errSecItemNotFound { return nil }
-        try check(status)
-        return data as? Data
+        guard Defaults[.proRememberedSession] else { return nil }
+        do {
+            return try keychain.getData("current")
+        } catch {
+            throw GarageError("Связка ключей Check-in Pro недоступна.")
+        }
     }
 
     func replace(_ data: Data) throws {
-        let update = [kSecValueData as String: data]
-        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
-        if status == errSecItemNotFound {
-            var attributes = query
-            attributes[kSecValueData as String] = data
-            #if os(iOS)
-            attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            #endif
-            try check(SecItemAdd(attributes as CFDictionary, nil))
-        } else {
-            try check(status)
+        do {
+            try keychain.setData(data, key: "current")
+        } catch {
+            throw GarageError("Связка ключей Check-in Pro недоступна.")
         }
-        UserDefaults.standard.set(true, forKey: enabled)
+        Defaults[.proRememberedSession] = true
     }
 
     func clear() {
         // Block restoration even if the Keychain is locked during sign-out.
-        UserDefaults.standard.removeObject(forKey: enabled)
-        SecItemDelete(query as CFDictionary)
-    }
-
-    private func check(_ status: OSStatus) throws {
-        guard status == errSecSuccess else { throw GarageError("Связка ключей Check-in Pro недоступна.") }
+        Defaults.reset(.proRememberedSession)
+        try? keychain.remove("current")
     }
 }
 

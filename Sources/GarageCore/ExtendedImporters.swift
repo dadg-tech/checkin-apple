@@ -1,6 +1,7 @@
-import Compression
+import CoreXLSX
 import CryptoKit
 import Foundation
+import ZIPFoundation
 
 public enum MigrationDateOrder: String, Codable, CaseIterable, Identifiable, Sendable {
     case ymd, dmy, mdy
@@ -24,37 +25,12 @@ public struct MigrationResult: Sendable {
 
 private enum ImporterCSV {
     static func split(_ text: String, separator: Character) throws -> [[String]] {
-        var rows = [[String]]()
-        var row = [String]()
-        var field = ""
-        var quoted = false
-        var ended = false
-        let invalid = GarageError("Некорректный формат CSV или превышен размер файла.")
-        for c in text + "\n" {
-            if quoted {
-                if c == "\"" { quoted = false; ended = true } else { field.append(c) }
-            } else if c == "\"" && (field.isEmpty || ended) {
-                if ended { field.append(c) }
-                quoted = true
-                ended = false
-            } else if c == separator || c.isNewline {
-                row.append(field)
-                guard row.count <= 128, rows.count <= 12_000 else { throw invalid }
-                field = ""
-                ended = false
-                if c.isNewline {
-                    if !(row.count == 1 && row[0].trimmingCharacters(in: .whitespaces).isEmpty) {
-                        rows.append(row)
-                    }
-                    row = []
-                }
-            } else {
-                guard !ended, c != "\"" else { throw invalid }
-                field.append(c)
-            }
-        }
-        guard !quoted else { throw invalid }
-        return rows
+        try CSVSupport.rows(
+            text,
+            separator: separator,
+            maxRows: 12_000,
+            errorMessage: "Некорректный формат CSV или превышен размер файла."
+        )
     }
 
     static func parseDate(_ raw: String, order: MigrationDateOrder) -> Date? {
@@ -436,262 +412,301 @@ public struct BankStatementImporter: Sendable {
     }
 }
 
-// MARK: - Pure-Swift Excel (.xlsx) Importer
+// MARK: - Excel (.xlsx) Importer
 
 public struct XLSXImporter: Sendable {
+    private static let maxXMLBytes = 10_000_000
+    private static let maxTotalXMLBytes = 20_000_000
+
     public static func importFile(_ data: Data, carID: UUID, existing: [Entry], currency: LedgerCurrency = .rub) throws -> ExpenseCSV {
         guard data.count <= 5_242_880 else {
             throw GarageError("Выберите файл Excel (.xlsx) размером до 5 МБ.")
         }
-        let entries = try MinimalZipReader.extract(data, matching: { path in
-            path == "xl/sharedStrings.xml" || path == "xl/worksheets/sheet1.xml"
-        })
-        guard let sheetXML = entries["xl/worksheets/sheet1.xml"] else {
+        let archive: Archive
+        do {
+            archive = try Archive(data: data, accessMode: .read)
+        } catch {
+            throw GarageError("Некорректный ZIP/XLSX архив.")
+        }
+        try validateArchiveXMLSizes(archive)
+        var remainingXMLBytes = maxTotalXMLBytes
+        for path in ["xl/workbook.xml", "xl/_rels/workbook.xml.rels", "_rels/.rels", "xl/sharedStrings.xml"] {
+            if let entry = archive[path] {
+                _ = try extractBounded(archive, entry: entry, maxBytes: maxXMLBytes, remainingTotal: &remainingXMLBytes)
+            }
+        }
+
+        let file: XLSXFile
+        do {
+            file = try XLSXFile(data: data)
+        } catch {
+            throw GarageError("Некорректный ZIP/XLSX архив.")
+        }
+        let worksheetPath = try resolveWorksheetPath(archive: archive, file: file)
+        guard let worksheetEntry = archive[worksheetPath] else {
             throw GarageError("Не найден первый лист в файле Excel (.xlsx).")
         }
-        let sharedStrings = try entries["xl/sharedStrings.xml"].map(SharedStringsParser.parse) ?? []
-        let rows = try WorksheetParser.parse(sheetXML, sharedStrings: sharedStrings)
+        let worksheetData = try extractBounded(
+            archive,
+            entry: worksheetEntry,
+            maxBytes: maxXMLBytes,
+            remainingTotal: &remainingXMLBytes
+        )
+        let inlineFallback = try parseWorksheetMetadata(worksheetData)
+
+        guard let worksheet = try? file.parseWorksheet(at: worksheetPath) else {
+            throw GarageError("Не найден первый лист в файле Excel (.xlsx).")
+        }
+        let sharedStrings: SharedStrings?
+        do {
+            sharedStrings = try file.parseSharedStrings()
+        } catch {
+            throw GarageError("Повреждённая таблица строк XLSX.")
+        }
+        let rows = try worksheetRows(worksheet, sharedStrings: sharedStrings, inlineFallback: inlineFallback)
         guard rows.count > 1 else {
             throw GarageError("Лист Excel пуст.")
         }
-        let csvText = rows.map { row in
+        let width = rows.map(\.count).max() ?? 0
+        let padded = rows.map { row in
+            row.count < width ? row + Array(repeating: "", count: width - row.count) : row
+        }
+        let lines = padded.map { row in
             row.map { cell -> String in
-                if cell.contains(",") || cell.contains("\"") || cell.contains("\n") {
+                if cell.contains(",") || cell.contains("\"") || cell.contains("\n") || cell.contains("\r") {
                     return "\"" + cell.replacingOccurrences(of: "\"", with: "\"\"") + "\""
                 }
                 return cell
             }.joined(separator: ",")
-        }.joined(separator: "\n")
+        }
+        let csvText = lines.joined(separator: "\n") + "\n"
         return try ExpenseCSV(file: Data(csvText.utf8), carID: carID, existing: existing, currency: currency)
     }
 
-    private enum MinimalZipReader {
-        static func extract(_ data: Data, matching predicate: (String) -> Bool) throws -> [String: Data] {
-            let bytes = [UInt8](data)
-            guard bytes.count >= 22 else { throw GarageError("Некорректный ZIP/XLSX архив.") }
-            var eocdOffset = -1
-            let minOffset = max(0, bytes.count - 65_557)
-            for i in stride(from: bytes.count - 22, through: minOffset, by: -1) {
-                if bytes[i] == 0x50, bytes[i + 1] == 0x4b, bytes[i + 2] == 0x05, bytes[i + 3] == 0x06 {
-                    eocdOffset = i
-                    break
-                }
-            }
-            guard eocdOffset >= 0 else { throw GarageError("Не найден заголовок XLSX-архива.") }
-            let cdSize = Int(readU32(bytes, eocdOffset + 12))
-            let cdOffset = Int(readU32(bytes, eocdOffset + 16))
-            guard cdOffset >= 0, cdOffset + cdSize <= bytes.count else {
-                throw GarageError("Повреждённый каталог XLSX.")
-            }
-
-            var result = [String: Data]()
-            var cursor = cdOffset
-            let cdEnd = cdOffset + cdSize
-            while cursor + 46 <= cdEnd {
-                guard bytes[cursor] == 0x50, bytes[cursor + 1] == 0x4b,
-                      bytes[cursor + 2] == 0x01, bytes[cursor + 3] == 0x02 else { break }
-                let method = readU16(bytes, cursor + 10)
-                let compSize = Int(readU32(bytes, cursor + 20))
-                let uncompSize = Int(readU32(bytes, cursor + 24))
-                let nameLen = Int(readU16(bytes, cursor + 28))
-                let extraLen = Int(readU16(bytes, cursor + 30))
-                let commentLen = Int(readU16(bytes, cursor + 32))
-                let localHeaderOffset = Int(readU32(bytes, cursor + 42))
-                guard cursor + 46 + nameLen <= cdEnd else { break }
-                let name = String(decoding: bytes[(cursor + 46)..<(cursor + 46 + nameLen)], as: UTF8.self)
-                cursor += 46 + nameLen + extraLen + commentLen
-                guard predicate(name) else { continue }
-
-                guard localHeaderOffset + 30 <= bytes.count,
-                      bytes[localHeaderOffset] == 0x50, bytes[localHeaderOffset + 1] == 0x4b,
-                      bytes[localHeaderOffset + 2] == 0x03, bytes[localHeaderOffset + 3] == 0x04 else {
-                    throw GarageError("Повреждённая запись в XLSX: \(name)")
-                }
-                let localNameLen = Int(readU16(bytes, localHeaderOffset + 26))
-                let localExtraLen = Int(readU16(bytes, localHeaderOffset + 28))
-                let payloadStart = localHeaderOffset + 30 + localNameLen + localExtraLen
-                guard payloadStart + compSize <= bytes.count, uncompSize <= 10_000_000 else {
-                    throw GarageError("Слишком большой или повреждённый лист XLSX.")
-                }
-                let slice = Data(bytes[payloadStart..<(payloadStart + compSize)])
-                if method == 0 {
-                    result[name] = slice
-                } else if method == 8 {
-                    result[name] = try inflateRaw(slice, expectedSize: min(max(uncompSize, 1024), 10_000_000))
-                } else {
-                    throw GarageError("Неподдерживаемый метод сжатия XLSX (\(method)).")
-                }
-            }
-            return result
-        }
-
-        private static func readU16(_ b: [UInt8], _ o: Int) -> UInt16 {
-            UInt16(b[o]) | (UInt16(b[o + 1]) << 8)
-        }
-
-        private static func readU32(_ b: [UInt8], _ o: Int) -> UInt32 {
-            UInt32(b[o]) | (UInt32(b[o + 1]) << 8) | (UInt32(b[o + 2]) << 16) | (UInt32(b[o + 3]) << 24)
-        }
-
-        private static func inflateRaw(_ data: Data, expectedSize: Int) throws -> Data {
-            let maxBytes = 10_000_000
-            var capacity = min(max(expectedSize + 64, 4096), maxBytes)
-            while true {
-                var out = [UInt8](repeating: 0, count: capacity)
-                let written = data.withUnsafeBytes { src -> Int in
-                    guard let base = src.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-                    return compression_decode_buffer(&out, capacity, base, data.count, nil, COMPRESSION_ZLIB)
-                }
-                if written > 0 && written < capacity {
-                    return Data(out.prefix(written))
-                }
-                if capacity >= maxBytes {
-                    throw GarageError("Лист XLSX превышает лимит 10 МБ или повреждён.")
-                }
-                capacity = min(capacity * 2, maxBytes)
-            }
+    private static func validateArchiveXMLSizes(_ archive: Archive) throws {
+        let message = "Лист XLSX превышает лимит 10 МБ или повреждён."
+        var total: UInt64 = 0
+        for entry in archive {
+            let lower = entry.path.lowercased()
+            guard lower.hasSuffix(".xml") || lower.hasSuffix(".rels") else { continue }
+            let size = entry.uncompressedSize
+            guard size <= UInt64(maxXMLBytes) else { throw GarageError(message) }
+            let (sum, overflow) = total.addingReportingOverflow(size)
+            guard !overflow, sum <= UInt64(maxTotalXMLBytes) else { throw GarageError(message) }
+            total = sum
         }
     }
 
-    private final class SharedStringsParser: NSObject, XMLParserDelegate {
-        private var strings = [String]()
-        private var inSI = false
-        private var inT = false
-        private var current = ""
-
-        static func parse(_ data: Data) throws -> [String] {
-            let parser = SharedStringsParser()
-            let xml = XMLParser(data: data)
-            xml.delegate = parser
-            guard xml.parse() else {
-                throw GarageError("Повреждённая таблица строк XLSX.")
+    private static func extractBounded(
+        _ archive: Archive,
+        entry: ZIPFoundation.Entry,
+        maxBytes: Int,
+        remainingTotal: inout Int
+    ) throws -> Data {
+        let message = "Лист XLSX превышает лимит 10 МБ или повреждён."
+        var data = Data()
+        data.reserveCapacity(Int(min(Int(clamping: entry.uncompressedSize), maxBytes)))
+        var entryBytes = 0
+        do {
+            _ = try archive.extract(entry, bufferSize: 64 * 1024) { chunk in
+                entryBytes += chunk.count
+                guard entryBytes <= maxBytes else { throw GarageError(message) }
+                remainingTotal -= chunk.count
+                guard remainingTotal >= 0 else { throw GarageError(message) }
+                data.append(chunk)
             }
-            return parser.strings
+        } catch let error as GarageError {
+            throw error
+        } catch {
+            throw GarageError("Некорректный ZIP/XLSX архив.")
         }
-
-        func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
-                    qualifiedName qName: String?, attributes: [String: String] = [:]) {
-            if name == "si" { inSI = true; current = "" }
-            else if name == "t" && inSI { inT = true }
-        }
-
-        func parser(_ parser: XMLParser, foundCharacters string: String) {
-            if inT { current += string }
-        }
-
-        func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName qName: String?) {
-            if name == "t" { inT = false }
-            else if name == "si" { inSI = false; strings.append(current) }
-        }
+        return data
     }
 
-    private final class WorksheetParser: NSObject, XMLParserDelegate {
-        private let sharedStrings: [String]
-        private var rows = [[String]]()
-        private var currentRow = [Int: String]()
-        private var maxCol = -1
-        private var cellRef = ""
-        private var cellType = ""
-        private var inValue = false
-        private var inInlineText = false
-        private var buffer = ""
-
-        private var limitExceeded = false
-
-        init(sharedStrings: [String]) { self.sharedStrings = sharedStrings }
-
-        static func parse(_ data: Data, sharedStrings: [String]) throws -> [[String]] {
-            let parser = WorksheetParser(sharedStrings: sharedStrings)
-            let xml = XMLParser(data: data)
-            xml.delegate = parser
-            let ok = xml.parse()
-            if parser.limitExceeded {
-                throw GarageError("Лист XLSX превышает допустимые пределы (10 000 строк / 128 столбцов).")
-            }
-            guard ok else {
-                throw GarageError("Повреждённый XML-лист XLSX.")
-            }
-            let width = parser.rows.map(\.count).max() ?? 0
-            return parser.rows.map { row in
-                row.count < width ? row + Array(repeating: "", count: width - row.count) : row
-            }
+    private static func resolveWorksheetPath(archive: Archive, file: XLSXFile) throws -> String {
+        if let direct = archive["xl/worksheets/sheet1.xml"] {
+            return direct.path
         }
-
-        func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
-                    qualifiedName qName: String?, attributes: [String: String] = [:]) {
-            switch name {
-            case "row":
-                currentRow = [:]
-                maxCol = -1
-            case "c":
-                cellRef = attributes["r"] ?? ""
-                cellType = attributes["t"] ?? ""
-                buffer = ""
-            case "v":
-                inValue = true
-                buffer = ""
-            case "t":
-                if cellType == "inlineStr" { inInlineText = true; buffer = "" }
-            default:
-                break
-            }
-        }
-
-        func parser(_ parser: XMLParser, foundCharacters string: String) {
-            if inValue || inInlineText { buffer += string }
-        }
-
-        func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName qName: String?) {
-            switch name {
-            case "v":
-                inValue = false
-            case "t":
-                inInlineText = false
-            case "c":
-                let col = columnIndex(from: cellRef)
-                guard col >= 0, col < 128 else {
-                    if col >= 128 { limitExceeded = true; parser.abortParsing() }
-                    return
-                }
-                let resolved: String
-                if cellType == "s", let idx = Int(buffer), sharedStrings.indices.contains(idx) {
-                    resolved = sharedStrings[idx]
+        let docPaths = (try? file.parseDocumentPaths()) ?? []
+        for docPath in docPaths {
+            let components = docPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")).split(separator: "/")
+            guard components.count >= 2 else { continue }
+            guard let (path, relationships) = try? file.parseDocumentRelationships(path: docPath) else { continue }
+            for item in relationships.items where item.type == .worksheet {
+                let target: String
+                if path.isRoot {
+                    target = item.target
                 } else {
-                    resolved = buffer
+                    let prefix = path.components.dropLast().joined(separator: "/")
+                    target = prefix.isEmpty ? item.target : prefix + "/" + item.target
                 }
-                currentRow[col] = resolved
-                maxCol = max(maxCol, col)
-            case "row":
-                if maxCol >= 0 {
-                    if rows.count >= 10_001 {
-                        limitExceeded = true
+                let clean = target.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                guard clean.split(separator: "/").count >= 2 else { continue }
+                if archive[clean] != nil { return clean }
+            }
+        }
+        let candidates = archive.compactMap { entry -> String? in
+            let lower = entry.path.lowercased()
+            guard lower.hasPrefix("xl/worksheets/"), lower.hasSuffix(".xml") else { return nil }
+            return entry.path
+        }.sorted()
+        if let first = candidates.first { return first }
+        throw GarageError("Не найден первый лист в файле Excel (.xlsx).")
+    }
+
+    private final class WorksheetXMLCollector: NSObject, XMLParserDelegate {
+        var values = [String: String]()
+        var abortError: GarageError?
+        private var currentReference: String?
+        private var currentIsInline = false
+        private var inInlineString = false
+        private var inPhonetic = false
+        private var inText = false
+        private var inlineBuffer = ""
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+            switch localName(elementName) {
+            case "c":
+                if let reference = attributeDict["r"] {
+                    let letters = reference.utf8.prefix {
+                        ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122)
+                    }
+                    if letters.count > 3 {
+                        abortError = GarageError("Лист XLSX превышает допустимые пределы (10 000 строк / 128 столбцов).")
                         parser.abortParsing()
                         return
                     }
-                    let line = (0...maxCol).map { currentRow[$0] ?? "" }
-                    if line.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
-                        rows.append(line)
-                    }
+                    currentReference = reference
+                } else {
+                    currentReference = nil
                 }
+                currentIsInline = attributeDict["t"] == "inlineStr"
+                inInlineString = false
+                inPhonetic = false
+                inText = false
+                inlineBuffer = ""
+            case "is":
+                if currentIsInline {
+                    inInlineString = true
+                    inlineBuffer = ""
+                }
+            case "rPh":
+                if inInlineString { inPhonetic = true }
+            case "t":
+                if inInlineString && !inPhonetic { inText = true }
             default:
                 break
             }
         }
 
-        private func columnIndex(from ref: String) -> Int {
-            var idx = 0
-            var letters = 0
-            for ch in ref.uppercased().utf8 {
-                if ch >= 65 && ch <= 90 {
-                    letters += 1
-                    guard letters <= 3 else { return 128 }
-                    idx = idx * 26 + Int(ch - 64)
-                } else {
-                    break
-                }
-            }
-            return idx - 1
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            if inText { inlineBuffer += string }
         }
+
+        func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+            if inText { inlineBuffer += String(decoding: CDATABlock, as: UTF8.self) }
+        }
+
+        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?) {
+            switch localName(elementName) {
+            case "t":
+                inText = false
+            case "rPh":
+                inPhonetic = false
+            case "is":
+                if inInlineString {
+                    inInlineString = false
+                    if let reference = currentReference, !inlineBuffer.isEmpty {
+                        values[reference] = inlineBuffer
+                    }
+                }
+            case "c":
+                currentReference = nil
+                currentIsInline = false
+                inInlineString = false
+                inPhonetic = false
+                inText = false
+                inlineBuffer = ""
+            default:
+                break
+            }
+        }
+
+        private func localName(_ elementName: String) -> String {
+            guard let index = elementName.lastIndex(of: ":") else { return elementName }
+            return String(elementName[elementName.index(after: index)...])
+        }
+    }
+
+    private static func parseWorksheetMetadata(_ data: Data) throws -> [String: String] {
+        let collector = WorksheetXMLCollector()
+        let parser = XMLParser(data: data)
+        parser.delegate = collector
+        let parsed = parser.parse()
+        if let abortError = collector.abortError { throw abortError }
+        guard parsed else { return [:] }
+        return collector.values
+    }
+
+    private static func worksheetRows(
+        _ worksheet: Worksheet,
+        sharedStrings: SharedStrings?,
+        inlineFallback: [String: String]
+    ) throws -> [[String]] {
+        var rows = [[String]]()
+        for row in worksheet.data?.rows ?? [] {
+            var cells = [Int: String]()
+            var maxColumn = -1
+            for cell in row.cells {
+                let column = columnIndex(cell.reference.column.value)
+                guard column >= 0 else { continue }
+                guard column < 128 else {
+                    throw GarageError("Лист XLSX превышает допустимые пределы (10 000 строк / 128 столбцов).")
+                }
+                cells[column] = resolvedText(cell, sharedStrings: sharedStrings, inlineFallback: inlineFallback)
+                maxColumn = max(maxColumn, column)
+            }
+            guard maxColumn >= 0 else { continue }
+            let line = (0...maxColumn).map { cells[$0] ?? "" }
+            guard line.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { continue }
+            guard rows.count < 10_001 else {
+                throw GarageError("Лист XLSX превышает допустимые пределы (10 000 строк / 128 столбцов).")
+            }
+            rows.append(line)
+        }
+        return rows
+    }
+
+    private static func resolvedText(
+        _ cell: Cell,
+        sharedStrings: SharedStrings?,
+        inlineFallback: [String: String]
+    ) -> String {
+        if cell.type == .sharedString, let raw = cell.value, let index = Int(raw) {
+            if let sharedStrings, sharedStrings.items.indices.contains(index) {
+                let item = sharedStrings.items[index]
+                return item.text ?? item.richText.compactMap(\.text).joined()
+            }
+            return raw
+        }
+        if let inline = cell.inlineString?.text { return inline }
+        if cell.type == .inlineStr, cell.inlineString?.text == nil,
+           let rich = inlineFallback[cell.reference.description] {
+            return rich
+        }
+        return cell.value ?? ""
+    }
+
+    private static func columnIndex(_ letters: String) -> Int {
+        var index = 0
+        for byte in letters.utf8 {
+            guard byte >= 65, byte <= 90 else { return -1 }
+            index = index * 26 + Int(byte - 64)
+            if index > 128 { return index }
+        }
+        return index - 1
     }
 }
 

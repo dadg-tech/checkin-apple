@@ -1,11 +1,12 @@
 #if os(macOS)
+import Defaults
 import SwiftUI
 import GarageCore
 
 struct MacVehicle: View {
     @Environment(\.colorScheme) private var scheme
-    @AppStorage("home.metrics") private var metrics = true
-    @AppStorage("home.actions") private var actions = true
+    @AppStorage(Defaults.Keys.homeMetrics.name) private var metrics = true
+    @AppStorage(Defaults.Keys.homeActions.name) private var actions = true
     let car: Car
     let report: Report
     let editing: Bool

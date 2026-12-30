@@ -1,3 +1,4 @@
+import Defaults
 import GarageCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -24,7 +25,7 @@ struct RecoveryView: View {
     @Environment(Garage.self) private var garage
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
-    @AppStorage("requireUnlock") private var requireUnlock = false
+    @Default(.requireUnlock) private var requireUnlock
     @State private var journal: RecoveryJournal?
     @State private var backups: [RecoveryBackup] = []
     @State private var work: Task<Void, Never>?

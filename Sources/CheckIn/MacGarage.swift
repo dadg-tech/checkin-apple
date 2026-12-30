@@ -1,4 +1,5 @@
 #if os(macOS)
+import Defaults
 import SwiftUI
 import GarageCore
 
@@ -21,7 +22,7 @@ struct MacGarage: View {
     @State private var commands = false
     @State private var tool: GarageTool?
     @State private var studio = false
-    @AppStorage("home.favorite") private var favorite = GarageTool.passport
+    @AppStorage(Defaults.Keys.homeFavorite.name) private var favorite: GarageTool = .passport
     @State private var section = MacSection.garage
     @State private var editor: InspectorRequest?
     @State private var pending: InspectorRequest?
@@ -352,7 +353,7 @@ struct MacSettingsButton: View {
 }
 
 private struct HeadlightControl: View {
-    @AppStorage("headlights") private var lit = true
+    @Default(.headlights) private var lit
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         MacRoundButton(title: lit ? "Выключить фары" : "Включить фары", icon: "headlight.high.beam",

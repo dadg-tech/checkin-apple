@@ -1,0 +1,19 @@
+include: [project.yml]
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle.git
+    from: 2.11.2
+targets:
+  CheckInMac:
+    dependencies:
+      - package: Sparkle
+    settings:
+      CODE_SIGN_ENTITLEMENTS: MacSparkle.entitlements
+    info:
+      path: Mac.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        SUFeedURL: "https://drivein.dadg.ru/appcast.xml"
+        SUPublicEDKey: "$(SPARKLE_PUBLIC_ED_KEY)"
+        SUEnableInstallerLauncherService: true
