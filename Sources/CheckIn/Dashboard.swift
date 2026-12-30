@@ -1,3 +1,4 @@
+import Defaults
 import SwiftUI
 import Charts
 import GarageCore
@@ -5,9 +6,9 @@ import GarageCore
 struct Dashboard: View {
     let car: Car
     @Environment(\.colorScheme) private var scheme
-    @AppStorage("home.maintenance") private var maintenance = true
-    @AppStorage("home.recent") private var recent = true
-    @AppStorage("home.favorite") private var favorite = GarageTool.passport
+    @AppStorage(Defaults.Keys.homeMaintenance.name) private var maintenance = true
+    @AppStorage(Defaults.Keys.homeRecent.name) private var recent = true
+    @AppStorage(Defaults.Keys.homeFavorite.name) private var favorite: GarageTool = .passport
     @State private var tool: GarageTool?
     @State private var studio = false
     @State private var service: String?

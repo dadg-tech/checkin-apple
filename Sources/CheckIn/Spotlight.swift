@@ -1,12 +1,12 @@
 import CoreSpotlight
+import Defaults
 import SwiftUI
 import GarageCore
 
 @MainActor final class Spotlight {
     static let shared = Spotlight()
     static var allowed: Bool {
-        let defaults = UserDefaults.standard
-        return defaults.bool(forKey: "garageSpotlight") && !defaults.bool(forKey: "requireUnlock")
+        Defaults[.garageSpotlight] && !Defaults[.requireUnlock]
     }
     private let domain = "tech.dadg.CheckIn.journal"
     private var pending: GarageData?
@@ -30,7 +30,7 @@ import GarageCore
                         previous = [:]
                     }
                     guard Self.allowed else {
-                        UserDefaults.standard.removeObject(forKey: "spotlightIssue")
+                        Defaults.reset(.spotlightIssue)
                         continue
                     }
                     let rows = await Task.detached(priority: .utility) { GarageSearch.items(snapshot) }.value
@@ -57,10 +57,10 @@ import GarageCore
                     if !Self.allowed {
                         try? await index.deleteSearchableItems(withDomainIdentifiers: [domain])
                     }
-                    UserDefaults.standard.set(true, forKey: "spotlightIssue")
+                    Defaults[.spotlightIssue] = true
                     continue
                 }
-                UserDefaults.standard.removeObject(forKey: "spotlightIssue")
+                Defaults.reset(.spotlightIssue)
             }
         }
     }

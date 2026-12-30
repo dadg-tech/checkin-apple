@@ -1,3 +1,4 @@
+import Defaults
 import OSLog
 import SwiftUI
 import UserNotifications
@@ -6,7 +7,7 @@ import GarageCore
 struct MaintenanceView: View {
     @Environment(Garage.self) private var garage
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage(MaintenanceNotifications.preferenceKey) private var remindersEnabled = false
+    @Default(.maintenanceReminders) private var remindersEnabled
     @State private var requestingPermission = false
     @State private var permissionMessage: String?
     @State private var editor: EditRequest?
@@ -364,7 +365,7 @@ private func rubles(_ kopecks: Int64) -> String {
 
 @MainActor
 enum MaintenanceNotifications {
-    static let preferenceKey = "maintenanceNotificationsEnabled"
+    nonisolated static let preferenceKey = "maintenanceNotificationsEnabled"
     private static let prefix = "checkin.maintenance."
     private static let logger = Logger(subsystem: "tech.dadg.CheckIn", category: "maintenance-notifications")
     private static var pendingData: GarageData?
@@ -399,7 +400,7 @@ enum MaintenanceNotifications {
         let center = UNUserNotificationCenter.current()
         let existing = await center.pendingNotificationRequests()
         let ours = existing.filter { $0.identifier.hasPrefix(prefix) }
-        guard await authorized, UserDefaults.standard.bool(forKey: preferenceKey) else {
+        guard await authorized, Defaults[.maintenanceReminders] else {
             center.removePendingNotificationRequests(withIdentifiers: ours.map(\.identifier))
             return
         }

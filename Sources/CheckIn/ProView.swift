@@ -1,4 +1,5 @@
 #if PRO_ENABLED
+import Defaults
 import SwiftUI
 import GarageCore
 
@@ -14,7 +15,7 @@ struct ProView: View {
     @Environment(Garage.self) private var garage
     @Environment(\.dismiss) private var dismiss
 
-    @AppStorage(ProAPI.customOriginDefaultsKey) private var customServerText = ""
+    @AppStorage(Defaults.Keys.proCustomServerOrigin.name) private var customServerText = ""
     @State private var login: ProLogin?
     @State private var api: ProAPI?
     @State private var user: ProAPI.User?

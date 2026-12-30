@@ -1,3 +1,4 @@
+import Defaults
 import GarageCore
 import MapKit
 import SwiftUI
@@ -5,8 +6,8 @@ import SwiftUI
 struct TripView: View {
     @Environment(Garage.self) private var garage
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("requireUnlock") private var requireUnlock = false
-    @AppStorage("trip.showCost") private var showCost = false
+    @Default(.requireUnlock) private var requireUnlock
+    @AppStorage(Defaults.Keys.tripShowCost.name) private var showCost = false
     @State private var state = TripState()
     @State private var failure: String?
     @State private var ready = false

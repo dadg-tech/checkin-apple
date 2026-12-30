@@ -1,3 +1,4 @@
+import Defaults
 import SwiftUI
 import GarageCore
 import ImageIO
@@ -52,7 +53,7 @@ private struct GaragePanel: ViewModifier {
 }
 
 struct CarArt: View {
-    @AppStorage("headlights") private var lit = true
+    @Default(.headlights) private var lit
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     var image: Data? = nil
     var studioMode = false

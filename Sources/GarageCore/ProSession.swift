@@ -1,3 +1,4 @@
+import Defaults
 import Foundation
 
 protocol ProSessionStore: Sendable {
@@ -7,11 +8,10 @@ protocol ProSessionStore: Sendable {
 }
 
 private struct ProKeychain: ProSessionStore {
-    private let enabled = "pro.rememberedSession"
     private let keychain = GarageKeychain(service: "tech.dadg.CheckIn.Pro")
 
     func read() throws -> Data? {
-        guard UserDefaults.standard.bool(forKey: enabled) else { return nil }
+        guard Defaults[.proRememberedSession] else { return nil }
         do {
             return try keychain.getData("current")
         } catch {
@@ -25,12 +25,12 @@ private struct ProKeychain: ProSessionStore {
         } catch {
             throw GarageError("Связка ключей Check-in Pro недоступна.")
         }
-        UserDefaults.standard.set(true, forKey: enabled)
+        Defaults[.proRememberedSession] = true
     }
 
     func clear() {
         // Block restoration even if the Keychain is locked during sign-out.
-        UserDefaults.standard.removeObject(forKey: enabled)
+        Defaults.reset(.proRememberedSession)
         try? keychain.remove("current")
     }
 }

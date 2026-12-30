@@ -15,13 +15,27 @@ var targets: [Target] = [
             .product(name: "SwiftCSV", package: "SwiftCSV"),
             .product(name: "KeychainAccess", package: "KeychainAccess"),
             .product(name: "ZIPFoundation", package: "ZIPFoundation"),
+            .product(name: "Defaults", package: "Defaults"),
+            .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
+            .product(name: "OpenAPIURLSession", package: "swift-openapi-urlsession"),
+        ],
+        plugins: [
+            .plugin(name: "OpenAPIGenerator", package: "swift-openapi-generator"),
         ]
     ),
     .testTarget(name: "GarageCoreTests", dependencies: ["GarageCore"]),
 ]
 if !coreOnly {
     products.append(.executable(name: "CheckIn", targets: ["CheckIn"]))
-    targets.append(.executableTarget(name: "CheckIn", dependencies: ["GarageCore"], resources: [.process("Media")]))
+    targets.append(.executableTarget(
+        name: "CheckIn",
+        dependencies: [
+            "GarageCore",
+            .product(name: "Defaults", package: "Defaults"),
+            .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
+        ],
+        resources: [.process("Media")]
+    ))
 }
 
 let package = Package(
@@ -35,6 +49,11 @@ let package = Package(
         .package(url: "https://github.com/swiftcsv/SwiftCSV.git", from: "0.10.0"),
         .package(url: "https://github.com/kishikawakatsumi/KeychainAccess.git", from: "4.2.2"),
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.16"),
+        .package(url: "https://github.com/sindresorhus/Defaults.git", from: "8.2.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.11.2"),
+        .package(url: "https://github.com/apple/swift-openapi-generator.git", from: "1.14.4"),
+        .package(url: "https://github.com/apple/swift-openapi-runtime.git", from: "1.13.4"),
+        .package(url: "https://github.com/apple/swift-openapi-urlsession.git", from: "1.4.0"),
     ],
     targets: targets
 )

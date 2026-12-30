@@ -1,0 +1,796 @@
+openapi: 3.1.0
+info:
+  title: Check-in Pro API
+  version: 1.0.0
+paths:
+  /api/v1/me:
+    get:
+      operationId: getMe
+      responses:
+        '200':
+          description: Current account session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+  /api/v1/auth/session:
+    get:
+      operationId: getAuthSession
+      responses:
+        '200':
+          description: Current login state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      responses:
+        '200':
+          description: Logged out
+        '204':
+          description: Logged out
+  /api/v1/access/recheck:
+    post:
+      operationId: recheckAccess
+      responses:
+        '200':
+          description: Refreshed account session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+  /api/v1/cars:
+    get:
+      operationId: listCars
+      responses:
+        '200':
+          description: Available cars
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cars'
+    post:
+      operationId: createCar
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CarName'
+      responses:
+        '200':
+          description: Created car
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedCar'
+        '201':
+          description: Created car
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedCar'
+  /api/v1/family:
+    get:
+      operationId: getFamily
+      responses:
+        '200':
+          description: Family access state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Family'
+  /api/v1/cars/{carId}/family/invites:
+    post:
+      operationId: issueInvite
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Issued invite link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Issued'
+        '201':
+          description: Issued invite link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Issued'
+  /api/v1/family/invites/{inviteId}:
+    delete:
+      operationId: revokeInvite
+      parameters:
+        - name: inviteId
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: Invite revoked
+        '204':
+          description: Invite revoked
+  /api/v1/cars/{carId}/family/members/{userId}:
+    delete:
+      operationId: revokeMember
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: Member revoked
+        '204':
+          description: Member revoked
+  /api/v1/family/redeem:
+    post:
+      operationId: redeemInvite
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Code'
+      responses:
+        '200':
+          description: Invite redeemed
+        '204':
+          description: Invite redeemed
+  /api/v1/cars/{carId}/history:
+    get:
+      operationId: getHistory
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+        - name: year
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Car history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/History'
+  /api/v1/cars/{carId}/expenses:
+    post:
+      operationId: createExpense
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpenseInput'
+      responses:
+        '200':
+          description: Created expense
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Expense'
+        '201':
+          description: Created expense
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Expense'
+  /api/v1/cars/{carId}/service-logs:
+    post:
+      operationId: createServiceLog
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceLogInput'
+      responses:
+        '200':
+          description: Created service log
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogResult'
+        '201':
+          description: Created service log
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogResult'
+  /api/v1/cars/{carId}/odometer:
+    post:
+      operationId: createOdometerReading
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OdometerReadingInput'
+      responses:
+        '200':
+          description: Created odometer reading
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadingResult'
+        '201':
+          description: Created odometer reading
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadingResult'
+  /api/v1/cars/{carId}/expenses/{recordId}:
+    delete:
+      operationId: deleteExpense
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+        - $ref: '#/components/parameters/RecordId'
+      responses:
+        '200':
+          description: Expense deleted
+        '204':
+          description: Expense deleted
+  /api/v1/cars/{carId}/service-logs/{recordId}:
+    delete:
+      operationId: deleteServiceLog
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+        - $ref: '#/components/parameters/RecordId'
+      responses:
+        '200':
+          description: Service log deleted
+        '204':
+          description: Service log deleted
+  /api/v1/cars/{carId}/attachments:
+    post:
+      operationId: createAttachment
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/AttachmentUpload'
+            encoding:
+              expenseId:
+                contentType: text/plain
+              serviceLogId:
+                contentType: text/plain
+              file:
+                contentType: application/octet-stream
+      responses:
+        '200':
+          description: Attachment uploaded
+        '201':
+          description: Attachment uploaded
+        '204':
+          description: Attachment uploaded
+  /api/v1/cars/{carId}/service-book/share:
+    post:
+      operationId: createServiceBookShare
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DossierShareRequest'
+      responses:
+        '200':
+          description: Dossier share link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DossierLink'
+        '201':
+          description: Dossier share link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DossierLink'
+    delete:
+      operationId: deleteServiceBookShare
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+      responses:
+        '200':
+          description: Dossier share revoked
+        '204':
+          description: Dossier share revoked
+  /api/v1/cars/{carId}/sto-link:
+    post:
+      operationId: createWorkshopLink
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmptyObject'
+      responses:
+        '200':
+          description: Workshop link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkshopLink'
+        '201':
+          description: Workshop link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkshopLink'
+    delete:
+      operationId: deleteWorkshopLink
+      parameters:
+        - $ref: '#/components/parameters/CarId'
+      responses:
+        '200':
+          description: Workshop link revoked
+        '204':
+          description: Workshop link revoked
+  /api/v1/calendar/feed:
+    get:
+      operationId: getCalendarFeed
+      responses:
+        '200':
+          description: Calendar feed state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarFeedState'
+    post:
+      operationId: createCalendarFeed
+      responses:
+        '200':
+          description: Calendar feed state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarFeedState'
+        '201':
+          description: Calendar feed state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarFeedState'
+    delete:
+      operationId: deleteCalendarFeed
+      responses:
+        '200':
+          description: Calendar feed revoked
+        '204':
+          description: Calendar feed revoked
+components:
+  parameters:
+    CarId:
+      name: carId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    RecordId:
+      name: recordId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+  schemas:
+    Session:
+      type: object
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        access:
+          $ref: '#/components/schemas/Access'
+        consentRequired:
+          type: string
+    User:
+      type: object
+      required:
+        - id
+        - displayName
+      properties:
+        id:
+          type: integer
+          format: int64
+        displayName:
+          type: string
+    Access:
+      type: object
+      required:
+        - tier
+      properties:
+        tier:
+          type: string
+        role:
+          type: string
+        read_only:
+          type: boolean
+        subscribe_url:
+          type: string
+        tributeUrl:
+          type: string
+    RemoteCar:
+      type: object
+      required:
+        - id
+        - name
+        - accessRole
+        - writesAllowed
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        archivedAt:
+          type: string
+        accessRole:
+          type: string
+        ownerDisplayName:
+          type: string
+        writesAllowed:
+          type: boolean
+    Cars:
+      type: object
+      required:
+        - cars
+      properties:
+        cars:
+          type: array
+          items:
+            $ref: '#/components/schemas/RemoteCar'
+    CreatedCar:
+      type: object
+      required:
+        - car
+      properties:
+        car:
+          $ref: '#/components/schemas/RemoteCar'
+    CarName:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+    Family:
+      type: object
+      required:
+        - remaining
+        - members
+        - invites
+      properties:
+        remaining:
+          type: integer
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/FamilyMember'
+        invites:
+          type: array
+          items:
+            $ref: '#/components/schemas/FamilyInvite'
+    FamilyMember:
+      type: object
+      required:
+        - carId
+        - userId
+        - displayName
+      properties:
+        carId:
+          type: integer
+          format: int64
+        userId:
+          type: integer
+          format: int64
+        displayName:
+          type: string
+    FamilyInvite:
+      type: object
+      required:
+        - id
+        - carId
+      properties:
+        id:
+          type: integer
+          format: int64
+        carId:
+          type: integer
+          format: int64
+        redeemedAt:
+          type: string
+        revokedAt:
+          type: string
+    Code:
+      type: object
+      required:
+        - code
+      properties:
+        code:
+          type: string
+    Issued:
+      type: object
+      required:
+        - url
+      properties:
+        url:
+          type: string
+    History:
+      type: object
+      required:
+        - year
+        - availableYears
+        - expenses
+        - serviceLogs
+        - readings
+      properties:
+        year:
+          type: string
+        availableYears:
+          type: array
+          items:
+            type: string
+        expenses:
+          type: array
+          items:
+            $ref: '#/components/schemas/Expense'
+        serviceLogs:
+          type: array
+          items:
+            $ref: '#/components/schemas/Log'
+        readings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reading'
+    Expense:
+      type: object
+      required:
+        - id
+        - date
+        - category
+        - amountKopecks
+        - isFullTank
+        - missedPrevious
+        - comment
+        - attachmentCount
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        date:
+          type: string
+        datePrecision:
+          type: string
+        category:
+          type: string
+        subcategory:
+          type: string
+        amountKopecks:
+          type: integer
+          format: int64
+        odometerKm:
+          type: integer
+        liters:
+          type: number
+        isFullTank:
+          type: boolean
+        isRefund:
+          type: boolean
+        missedPrevious:
+          type: boolean
+        comment:
+          type: string
+        attachmentCount:
+          type: integer
+        updatedAt:
+          type: string
+    Log:
+      type: object
+      required:
+        - id
+        - kind
+        - title
+        - doneDate
+        - comment
+        - attachmentCount
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        kind:
+          type: string
+        title:
+          type: string
+        doneDate:
+          type: string
+        amountKopecks:
+          type: integer
+          format: int64
+        odometerKm:
+          type: integer
+        comment:
+          type: string
+        expenseId:
+          type: integer
+          format: int64
+        attachmentCount:
+          type: integer
+        updatedAt:
+          type: string
+    LogResult:
+      type: object
+      required:
+        - log
+      properties:
+        log:
+          $ref: '#/components/schemas/Log'
+    Reading:
+      type: object
+      required:
+        - id
+        - odometerKm
+        - recordedDate
+        - source
+        - createdAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        odometerKm:
+          type: integer
+        recordedDate:
+          type: string
+        source:
+          type: string
+        createdAt:
+          type: string
+    ReadingResult:
+      type: object
+      required:
+        - reading
+      properties:
+        reading:
+          $ref: '#/components/schemas/Reading'
+    ExpenseInput:
+      type: object
+      required:
+        - date
+        - category
+        - subcategory
+        - comment
+        - amountKopecks
+        - isFullTank
+        - missedPrevious
+      properties:
+        date:
+          type: string
+        category:
+          type: string
+        subcategory:
+          type: string
+        comment:
+          type: string
+        amountKopecks:
+          type: integer
+          format: int64
+        odometerKm:
+          type: integer
+        liters:
+          type: number
+        isFullTank:
+          type: boolean
+        missedPrevious:
+          type: boolean
+        ledgerCurrency:
+          type: string
+    ServiceLogInput:
+      type: object
+      required:
+        - doneDate
+        - title
+        - comment
+      properties:
+        doneDate:
+          type: string
+        title:
+          type: string
+        comment:
+          type: string
+        amountKopecks:
+          type: integer
+          format: int64
+        odometerKm:
+          type: integer
+    OdometerReadingInput:
+      type: object
+      required:
+        - recordedDate
+      properties:
+        recordedDate:
+          type: string
+        odometerKm:
+          type: integer
+    AttachmentUpload:
+      type: object
+      properties:
+        expenseId:
+          type: string
+        serviceLogId:
+          type: string
+        file:
+          type: string
+          format: binary
+    DossierShareRequest:
+      type: object
+      required:
+        - hideAmounts
+      properties:
+        hideAmounts:
+          type: boolean
+    DossierLink:
+      type: object
+      required:
+        - path
+      properties:
+        path:
+          type: string
+    WorkshopLink:
+      type: object
+      required:
+        - path
+      properties:
+        path:
+          type: string
+        expiresAt:
+          type: string
+    EmptyObject:
+      type: object
+      additionalProperties: false
+    CalendarFeedState:
+      type: object
+      required:
+        - active
+      properties:
+        active:
+          type: boolean
+        createdAt:
+          type: string
+        rotatedAt:
+          type: string
+        path:
+          type: string

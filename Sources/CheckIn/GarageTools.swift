@@ -1,3 +1,4 @@
+import Defaults
 import SwiftUI
 import GarageCore
 
@@ -44,11 +45,11 @@ struct ToolSheet: View {
     let tool: GarageTool
     let car: Car
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("home.metrics") private var metrics = true
-    @AppStorage("home.actions") private var actions = true
-    @AppStorage("home.maintenance") private var maintenance = true
-    @AppStorage("home.recent") private var recent = true
-    @AppStorage("home.favorite") private var favorite = GarageTool.passport
+    @AppStorage(Defaults.Keys.homeMetrics.name) private var metrics = true
+    @AppStorage(Defaults.Keys.homeActions.name) private var actions = true
+    @AppStorage(Defaults.Keys.homeMaintenance.name) private var maintenance = true
+    @AppStorage(Defaults.Keys.homeRecent.name) private var recent = true
+    @AppStorage(Defaults.Keys.homeFavorite.name) private var favorite: GarageTool = .passport
 
     var body: some View {
         switch tool {

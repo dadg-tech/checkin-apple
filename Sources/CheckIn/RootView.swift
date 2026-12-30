@@ -1,3 +1,4 @@
+import Defaults
 import SwiftUI
 import GarageCore
 
@@ -6,7 +7,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.undoManager) private var undo
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("appearance") private var appearance = 0
+    @Default(.appearance) private var appearance
     @State private var garage: Garage
     init(garage: Garage = Garage()) { _garage = State(initialValue: garage) }
     @State private var addingCar = false

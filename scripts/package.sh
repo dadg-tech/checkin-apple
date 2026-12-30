@@ -35,12 +35,24 @@ case "$mode" in
       security find-identity -p codesigning -v | grep -F "Developer ID Application:" | grep -F "($DEVELOPMENT_TEAM)" >/dev/null ||
         { echo "No Developer ID Application identity for this team" >&2; exit 1; }
     fi
-    xcodegen generate
+    if [[ "$mode" == developer-id ]]; then
+      xcodegen generate --spec project-direct.yml
+    else
+      xcodegen generate
+    fi
     archive="$stage/CheckIn.xcarchive"
+    conditions=()
+    if [[ "$mode" == store-mac ]]; then
+      conditions=(SWIFT_ACTIVE_COMPILATION_CONDITIONS="\$(inherited) CLOUD_ENABLED PRO_ENABLED APP_STORE")
+    fi
+    if [[ "$mode" == developer-id ]]; then
+      conditions+=(SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}")
+    fi
     xcodebuild -project CheckIn.xcodeproj -scheme "$scheme" -destination "generic/platform=$platform" \
       -archivePath "$archive" -configuration Release DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
       OTHER_CFLAGS="\$(inherited) -ffile-prefix-map=$PWD=." \
-      OTHER_CPLUSPLUSFLAGS="\$(inherited) -ffile-prefix-map=$PWD=." archive
+      OTHER_CPLUSPLUSFLAGS="\$(inherited) -ffile-prefix-map=$PWD=." \
+      ${conditions[@]+"${conditions[@]}"} -skipPackagePluginValidation archive
     host="$archive/Products/Applications/$scheme.app"
     if [[ "$scheme" == CheckInMac ]]; then
         verify_groups "$host" "$host/Contents/PlugIns/OverviewMac.appex"
