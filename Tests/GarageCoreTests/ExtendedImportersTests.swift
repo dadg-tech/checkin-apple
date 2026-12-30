@@ -106,4 +106,272 @@ struct ExtendedImportersTests {
         #expect(exportedText.contains("\"format\":\"checkin-owner-expenses\""))
         #expect(exportedText.contains("\"amountKopecks\":7500"))
     }
+
+    @Test func importsMinimalXLSXWorksheetWithSharedStrings() throws {
+        let xlsx = StoredZIP.build([
+            .init(name: "[Content_Types].xml", data: Data("""
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+            <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+            <Default Extension="xml" ContentType="application/xml"/>
+            <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+            <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+            <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+            </Types>
+            """.utf8)),
+            .init(name: "_rels/.rels", data: Data("""
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+            </Relationships>
+            """.utf8)),
+            .init(name: "xl/workbook.xml", data: Data("""
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+            </workbook>
+            """.utf8)),
+            .init(name: "xl/_rels/workbook.xml.rels", data: Data("""
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+            <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
+            </Relationships>
+            """.utf8)),
+            .init(name: "xl/sharedStrings.xml", data: Data("""
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="5" uniqueCount="5">
+            <si><t>date</t></si>
+            <si><t>category</t></si>
+            <si><t>amount_rub</t></si>
+            <si><t>2026-05-01</t></si>
+            <si><t>fuel</t></si>
+            </sst>
+            """.utf8)),
+            .init(name: "xl/worksheets/sheet1.xml", data: Data("""
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetData>
+            <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row>
+            <row r="2"><c r="A2" t="s"><v>3</v></c><c r="B2" t="s"><v>4</v></c><c r="C2"><v>120.50</v></c></row>
+            </sheetData>
+            </worksheet>
+            """.utf8)),
+        ])
+        let carID = UUID()
+        let result = try XLSXImporter.importFile(xlsx, carID: carID, existing: [])
+        #expect(result.rows.count == 1)
+        #expect(result.rows[0].kind == .fuel)
+        #expect(result.rows[0].category == "fuel")
+        #expect(result.rows[0].kopecks == 12050)
+    }
+
+    @Test func rejectsMalformedBalancedQuotesInCSV() {
+        #expect(throws: GarageError.self) {
+            _ = try CSVSupport.rows("a,b\nfoo\"\"bar,x", separator: ",", maxRows: 100, errorMessage: "bad")
+        }
+        #expect(throws: GarageError.self) {
+            _ = try CSVSupport.rows("a,b\n\"foo\"bar,x", separator: ",", maxRows: 100, errorMessage: "bad")
+        }
+    }
+
+    @Test func preservesEmptyTrailingFieldOnFinalRowWithoutNewline() throws {
+        let rows = try CSVSupport.rows(
+            "h1,h2,h3\n2026-05-01,fuel,120.50\n2026-05-02,fuel,",
+            separator: ",",
+            maxRows: 100,
+            errorMessage: "bad"
+        )
+        #expect(rows.count == 3)
+        #expect(rows[2] == ["2026-05-02", "fuel", ""])
+    }
+
+    @Test func importsXLSXWithSparseFinalRowAndEmptyTrailingCell() throws {
+        let xlsx = buildXLSX(sheetXML: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+        <row r="1">
+        <c r="A1" t="inlineStr"><is><t>date</t></is></c>
+        <c r="B1" t="inlineStr"><is><t>category</t></is></c>
+        <c r="C1" t="inlineStr"><is><t>amount_rub</t></is></c>
+        <c r="D1" t="inlineStr"><is><t>comment</t></is></c>
+        </row>
+        <row r="2">
+        <c r="A2" t="inlineStr"><is><t>2026-05-01</t></is></c>
+        <c r="B2" t="inlineStr"><is><t>fuel</t></is></c>
+        <c r="C2"><v>120.50</v></c>
+        <c r="D2" t="inlineStr"><is><t>Shell</t></is></c>
+        </row>
+        <row r="3">
+        <c r="A3" t="inlineStr"><is><t>2026-05-02</t></is></c>
+        <c r="B3" t="inlineStr"><is><t>fuel</t></is></c>
+        <c r="C3"><v>55</v></c>
+        <c r="D3"/>
+        </row>
+        </sheetData>
+        </worksheet>
+        """)
+        let carID = UUID()
+        let result = try XLSXImporter.importFile(xlsx, carID: carID, existing: [])
+        #expect(result.rows.count == 2)
+        #expect(result.rows[1].kopecks == 5500)
+    }
+
+    @Test func rejectsXLSXWithOversizedColumnReference() {
+        let xlsx = buildXLSX(sheetXML: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+        <row r="1"><c r="AAAAAAAAAAAA1"><v>1</v></c></row>
+        </sheetData>
+        </worksheet>
+        """)
+        #expect(throws: GarageError.self) {
+            _ = try XLSXImporter.importFile(xlsx, carID: UUID(), existing: [])
+        }
+    }
+
+    @Test func rejectsCSVWithMoreBlankRowsThanMaxRows() {
+        #expect(throws: GarageError.self) {
+            _ = try CSVSupport.rows(String(repeating: "\n", count: 101), separator: ",", maxRows: 100, errorMessage: "bad")
+        }
+        #expect(throws: GarageError.self) {
+            _ = try CSVSupport.rows(String(repeating: ",\n", count: 101), separator: ",", maxRows: 100, errorMessage: "bad")
+        }
+    }
+
+    @Test func rejectsXLSXWithWhitespaceAroundOversizedColumnReference() {
+        let xlsx = buildXLSX(sheetXML: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+        <row r="1"><c r = "AAAAAAAAAAAA1"><v>1</v></c></row>
+        </sheetData>
+        </worksheet>
+        """)
+        #expect(throws: GarageError.self) {
+            _ = try XLSXImporter.importFile(xlsx, carID: UUID(), existing: [])
+        }
+    }
+
+    @Test func importsXLSXInlineRichTextWithCDATAAndSkipsPhoneticRuns() throws {
+        let xlsx = buildXLSX(sheetXML: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+        <row r="1">
+        <c r="A1" t="inlineStr"><is><t>date</t></is></c>
+        <c r="B1" t="inlineStr"><is><t>category</t></is></c>
+        <c r="C1" t="inlineStr"><is><t>amount_rub</t></is></c>
+        <c r="D1" t="inlineStr"><is><t>comment</t></is></c>
+        </row>
+        <row r="2">
+        <c r="A2" t="inlineStr"><is><t>2026-05-01</t></is></c>
+        <c r="B2" t="inlineStr"><is><t>fuel</t></is></c>
+        <c r="C2"><v>120.50</v></c>
+        <c r="D2" t="inlineStr"><is><r><t>Hello </t></r><r><t><![CDATA[World]]></t></r><rPh><t>phonetic</t></rPh></is></c>
+        </row>
+        </sheetData>
+        </worksheet>
+        """)
+        let result = try XLSXImporter.importFile(xlsx, carID: UUID(), existing: [])
+        #expect(result.rows.count == 1)
+        #expect(result.rows[0].note == "Hello World")
+    }
+
+    private func buildXLSX(sheetXML: String) -> Data {
+        StoredZIP.build([
+            .init(name: "xl/worksheets/sheet1.xml", data: Data(sheetXML.utf8)),
+        ])
+    }
+}
+
+private struct StoredZIP {
+    struct Entry {
+        let name: String
+        let data: Data
+    }
+
+    static func build(_ entries: [Entry]) -> Data {
+        var archive = Data()
+        var central = Data()
+        var count: UInt16 = 0
+        for entry in entries {
+            let name = Data(entry.name.utf8)
+            let crc = crc32(entry.data)
+            let size = UInt32(entry.data.count)
+            let offset = UInt32(archive.count)
+
+            archive.appendLE(UInt32(0x0403_4b50))
+            archive.appendLE(UInt16(20))
+            archive.appendLE(UInt16(0))
+            archive.appendLE(UInt16(0))
+            archive.appendLE(UInt16(0))
+            archive.appendLE(UInt16(0))
+            archive.appendLE(crc)
+            archive.appendLE(size)
+            archive.appendLE(size)
+            archive.appendLE(UInt16(name.count))
+            archive.appendLE(UInt16(0))
+            archive.append(name)
+            archive.append(entry.data)
+
+            central.appendLE(UInt32(0x0201_4b50))
+            central.appendLE(UInt16(20))
+            central.appendLE(UInt16(20))
+            central.appendLE(UInt16(0))
+            central.appendLE(UInt16(0))
+            central.appendLE(UInt16(0))
+            central.appendLE(UInt16(0))
+            central.appendLE(crc)
+            central.appendLE(size)
+            central.appendLE(size)
+            central.appendLE(UInt16(name.count))
+            central.appendLE(UInt16(0))
+            central.appendLE(UInt16(0))
+            central.appendLE(UInt16(0))
+            central.appendLE(UInt16(0))
+            central.appendLE(UInt32(0))
+            central.appendLE(offset)
+            central.append(name)
+            count += 1
+        }
+        let centralOffset = UInt32(archive.count)
+        archive.append(central)
+        archive.appendLE(UInt32(0x0605_4b50))
+        archive.appendLE(UInt16(0))
+        archive.appendLE(UInt16(0))
+        archive.appendLE(count)
+        archive.appendLE(count)
+        archive.appendLE(UInt32(central.count))
+        archive.appendLE(centralOffset)
+        archive.appendLE(UInt16(0))
+        return archive
+    }
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1
+            }
+        }
+        return ~crc
+    }
+}
+
+private extension Data {
+    mutating func appendLE(_ value: UInt16) {
+        append(UInt8(value & 0xff))
+        append(UInt8(value >> 8))
+    }
+
+    mutating func appendLE(_ value: UInt32) {
+        append(UInt8(value & 0xff))
+        append(UInt8((value >> 8) & 0xff))
+        append(UInt8((value >> 16) & 0xff))
+        append(UInt8(value >> 24))
+    }
 }

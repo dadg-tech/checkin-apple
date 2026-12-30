@@ -11,6 +11,10 @@ var targets: [Target] = [
         dependencies: [
             .product(name: "DADGBrand", package: "dadg-brand"),
             .product(name: "DADGID", package: "dadg-id-swift"),
+            .product(name: "CoreXLSX", package: "CoreXLSX"),
+            .product(name: "SwiftCSV", package: "SwiftCSV"),
+            .product(name: "KeychainAccess", package: "KeychainAccess"),
+            .product(name: "ZIPFoundation", package: "ZIPFoundation"),
         ]
     ),
     .testTarget(name: "GarageCoreTests", dependencies: ["GarageCore"]),
@@ -27,6 +31,10 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/dadg-tech/dadg-brand.git", from: "0.1.0"),
         .package(url: "https://github.com/dadg-tech/dadg-id-swift.git", from: "0.1.0"),
+        .package(url: "https://github.com/CoreOffice/CoreXLSX.git", from: "0.14.2"),
+        .package(url: "https://github.com/swiftcsv/SwiftCSV.git", from: "0.10.0"),
+        .package(url: "https://github.com/kishikawakatsumi/KeychainAccess.git", from: "4.2.2"),
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.16"),
     ],
     targets: targets
 )

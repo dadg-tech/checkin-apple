@@ -10,7 +10,12 @@ public struct ExpenseCSV {
         }
         if text.first == "\u{feff}" { text.removeFirst() }
         let separator: Character = text.prefix(while: { !$0.isNewline }).contains(";") ? ";" : ","
-        let records = try Self.parse(text, separator)
+        let records = try CSVSupport.rows(
+            text,
+            separator: separator,
+            maxRows: 10_001,
+            errorMessage: "Invalid CSV quoting or row size."
+        )
         guard let first = records.first, records.count > 1, records.count <= 10_001 else {
             throw GarageError("Expected a header and 1 to 10,000 expenses.")
         }
@@ -97,37 +102,5 @@ public struct ExpenseCSV {
             full = row.fullTank
             missed = row.missedFill
         }
-    }
-
-    private static func parse(_ text: String, _ separator: Character) throws -> [[String]] {
-        var rows = [[String]]()
-        var row = [String]()
-        var field = ""
-        var quoted = false
-        var ended = false
-        let invalid = GarageError("Invalid CSV quoting or row size.")
-        for c in text + "\n" {
-            if quoted {
-                if c == "\"" { quoted = false; ended = true } else { field.append(c) }
-            } else if c == "\"" && (field.isEmpty || ended) {
-                if ended { field.append(c) }
-                quoted = true
-                ended = false
-            } else if c == separator || c.isNewline {
-                row.append(field)
-                guard row.count <= 128, rows.count <= 10_001 else { throw invalid }
-                field = ""
-                ended = false
-                if c.isNewline {
-                    if row != [""] { rows.append(row) }
-                    row = []
-                }
-            } else {
-                guard !ended, c != "\"" else { throw invalid }
-                field.append(c)
-            }
-        }
-        guard !quoted else { throw invalid }
-        return rows
     }
 }
