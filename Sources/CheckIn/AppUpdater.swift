@@ -1,9 +1,11 @@
 #if os(macOS) && canImport(Sparkle) && !APP_STORE
+import Combine
 import Sparkle
 import SwiftUI
 
 @MainActor
 final class AppUpdater: ObservableObject {
+    @Published private(set) var canCheckForUpdates = false
     private let controller: SPUStandardUpdaterController?
 
     init() {
@@ -18,9 +20,8 @@ final class AppUpdater: ObservableObject {
         } else {
             controller = nil
         }
+        controller?.updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheckForUpdates)
     }
-
-    var canCheckForUpdates: Bool { controller?.updater.canCheckForUpdates ?? false }
 
     func checkForUpdates() {
         controller?.checkForUpdates(nil)

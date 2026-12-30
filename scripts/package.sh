@@ -23,7 +23,8 @@ case "$mode" in
     app="$PWD/.build/local/Build/Products/Release/CheckInMac.app"
     ;;
   developer-id|store-mac|store-ios)
-    : "${DEVELOPMENT_TEAM:?Specify your Apple development team}"
+    # In macOS bash 3.2, ${VAR:?} exits with 0 when an EXIT trap is set.
+    [[ -n "${DEVELOPMENT_TEAM:-}" ]] || { echo "Specify DEVELOPMENT_TEAM, your Apple development team" >&2; exit 1; }
     [[ "$DEVELOPMENT_TEAM" =~ ^[A-Z0-9]{10}$ ]] || { echo "Invalid team identifier" >&2; exit 1; }
     scheme=CheckInMac
     platform=macOS
@@ -31,7 +32,7 @@ case "$mode" in
     if [[ "$mode" == store-ios ]]; then scheme=CheckInMobile; platform=iOS; fi
     if [[ "$mode" == developer-id ]]; then
       method=developer-id
-      : "${NOTARY_PROFILE:?Specify a notarytool keychain profile}"
+      [[ -n "${NOTARY_PROFILE:-}" ]] || { echo "Specify NOTARY_PROFILE, a notarytool keychain profile" >&2; exit 1; }
       [[ -n "${SPARKLE_PUBLIC_ED_KEY:-}" ]] ||
         { echo "Specify SPARKLE_PUBLIC_ED_KEY; without it the app cannot update itself" >&2; exit 1; }
       security find-identity -p codesigning -v | grep -F "Developer ID Application:" | grep -F "($DEVELOPMENT_TEAM)" >/dev/null ||
